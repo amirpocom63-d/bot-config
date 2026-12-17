@@ -299,63 +299,61 @@ async def run() -> None:
         log.warning("Redis unavailable, using memory storage (%s)", type(exc).__name__)
         dp.storage = MemoryStorage()
 
-    # ----------------------------------------------------------------- #
-    # migrations, then panels, then polling
-    # ----------------------------------------------------------------- #
-    await asyncio.to_thread(run_migrations)
+  
+# ----------------------------------------------------------------- #
+# migrations, then panels, then polling
+# ----------------------------------------------------------------- #
+await asyncio.to_thread(run_migrations)
 
-    panels = PanelManager()
-    await on_startup(bot, panels)
+panels = PanelManager()
+await on_startup(bot, panels)
 
-    stop = asyncio.Event()
-    worker = asyncio.create_task(recovery_loop(bot, panels, stop), name="recovery")
+stop = asyncio.Event()
+worker = asyncio.create_task(
+    recovery_loop(bot, panels, stop),
+    name="recovery",
+)
 
-    
-# Remove any previous webhook before starting long polling.
-await bot.delete_webhook(drop_pending_updates=False)
-log.info("Telegram webhook removed successfully")
-
-log.info("Starting Telegram long polling...")
 try:
+    # Remove webhook because this application uses long polling.
+    await bot.delete_webhook(drop_pending_updates=False)
+    log.info("Telegram webhook removed successfully")
+
+    log.info("Starting Telegram long polling...")
+
     from aiogram.exceptions import TelegramConflictError
 
+    await dp.start_polling(
+        bot,
+        handle_signals=False,
+        allowed_updates=dp.resolve_used_update_types(),
+    )
+
+except TelegramConflictError:
+    log.exception("Telegram polling conflict")
+    raise SystemExit(6)
+
+finally:
+    stop.set()
+    worker.cancel()
+
     try:
-        await dp.start_polling(
-            bot,
-            handle_signals=False,
-            allowed_updates=dp.resolve_used_update_types(),
-        )
+        await worker
+    except (asyncio.CancelledError, Exception):
+        pass
 
-        except TelegramConflictError:
-            print(
-                "\n[BLOCKED] توکن ربات در جای دیگری در حال polling است.\n"
-                "          هر نمونه دیگر را متوقف کنید و دوباره اجرا کنید.\n",
-                file=sys.stderr,
-            )
-            raise SystemExit(6)
-    finally:
-        stop.set()
-        worker.cancel()
-        try:
-            await worker
-        except (asyncio.CancelledError, Exception):  # noqa: BLE001
-            pass
-        await panels.close()
-        try:
-            await bot.session.close()
-        except Exception:  # noqa: BLE001
-            pass
-        from database.session import dispose_engine
+    await panels.close()
 
-        await dispose_engine()
-        log.info("shutdown complete")
-
-
-def main() -> None:
     try:
-        asyncio.run(run())
-    except KeyboardInterrupt:
-        log.info("interrupted by user")
+        await bot.session.close()
+    except Exception:
+        pass
+
+    from database.session import dispose_engine
+    await dispose_engine()
+
+    log.info("shutdown complete")
+
         sys.exit(0)
 
 
