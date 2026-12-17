@@ -1,4 +1,4 @@
-```python
+
 """Application entry point: python -m bot.main."""
 
 from __future__ import annotations
@@ -490,4 +490,3 @@ async def run() -> None:
 
 if __name__ == "__main__":
     asyncio.run(run())
-```
