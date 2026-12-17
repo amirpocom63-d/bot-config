@@ -19,32 +19,57 @@ router = Router(name="start")
 
 
 async def welcome_text(session: AsyncSession, user: User) -> str:
-    state = get_state()
-    balance = await wallet_repository.get_balance(session, user.id)
-    services = await active_service_count(session, user.id)
-    spending = await completed_spending(session, user.id)
     name = esc(user.first_name or user.tg_username or "عزیز")
+    lines = [f"سلام {name} عزیز ❤️ به فروشگاه اختصاصی سرویس خوش آمدید.", ""]
 
-    lines = [
-        f"سلام {name} عزیز ❤️ به فروشگاه اختصاصی سرویس خوش آمدید.",
-        "",
-        f"🆔 شناسه کاربر: <code>{user.telegram_id}</code>",
-        f"💰 موجودی کیف پول: <b>{format_toman(balance)} تومان</b>",
-        f"📦 سرویس‌های فعال: <b>{services}</b>",
-        f"🛒 مجموع خریدهای تکمیل‌شده: <b>{format_toman(spending)} تومان</b>",
-    ]
+    try:
+        balance = await wallet_repository.get_balance(session, user.id)
+        services = await active_service_count(session, user.id)
+        spending = await completed_spending(session, user.id)
+        lines.extend(
+            [
+                f"🆔 شناسه کاربر: <code>{user.telegram_id}</code>",
+                f"💰 موجودی کیف پول: <b>{format_toman(balance)} تومان</b>",
+                f"📦 سرویس‌های فعال: <b>{services}</b>",
+                f"🛒 مجموع خریدهای تکمیل‌شده: <b>{format_toman(spending)} تومان</b>",
+            ]
+        )
+    except Exception:
+        # Never block the welcome message because of a secondary DB read.
+        from utils.logger import get_logger
 
-    tunnel_ok = state.panels.sales_enabled("tunnel")
-    direct_ok = state.panels.sales_enabled("direct")
-    if not tunnel_ok or not direct_ok:
-        lines += ["", "⚠️ بخشی از سرویس‌ها موقتاً غیرفعال است و به‌زودی برطرف می‌شود."]
+        get_logger(__name__).exception("failed to build full welcome stats for user_id=%s", user.id)
+        lines.extend([f"🆔 شناسه کاربر: <code>{user.telegram_id}</code>", "", "⚠️ بخشی از اطلاعات حساب موقتاً در دسترس نیست."])
+
+    try:
+        state = get_state()
+        tunnel_ok = state.panels.sales_enabled("tunnel")
+        direct_ok = state.panels.sales_enabled("direct")
+        if not tunnel_ok or not direct_ok:
+            lines += ["", "⚠️ بخشی از سرویس‌ها موقتاً غیرفعال است و به‌زودی برطرف می‌شود."]
+    except Exception:
+        # Panel state is optional for showing the welcome message.
+        pass
     return "\n".join(lines)
 
 
 @router.message(Command("start"))
 async def cmd_start(message: Message, command: CommandObject, db_user: User, session: AsyncSession):
-    text = await welcome_text(session, db_user)
-    await message.answer(text, reply_markup=main_menu(is_admin=db_user.is_admin or False))
+    from utils.logger import get_logger
+
+    log = get_logger(__name__)
+    try:
+        text = await welcome_text(session, db_user)
+    except Exception:
+        log.exception("failed to build /start welcome for telegram_id=%s", message.from_user.id if message.from_user else None)
+        text = "سلام 👋 به ربات خوش آمدید.\n\nبرای ادامه از منوی زیر استفاده کنید."
+
+    try:
+        is_admin_user = bool(db_user.is_admin) or (message.from_user.id in _admin_ids())
+        await message.answer(text, reply_markup=main_menu(is_admin=is_admin_user))
+    except Exception:
+        log.exception("failed to send /start reply to telegram_id=%s", message.from_user.id if message.from_user else None)
+        raise
 
 
 @router.callback_query(F.data == "m:back")

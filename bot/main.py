@@ -258,8 +258,7 @@ async def on_startup(bot, panels) -> str:
         mark = "OK" if snap.sales_enabled else "FAILED"
 
         log.info(
-            "Panel %s: %s reachable=%s auth=%s groups=%s "
-            "version=%s error=%s",
+            "Panel %s: %s reachable=%s auth=%s groups=%s version=%s error=%s available_groups=%s missing=%s",
             service_type,
             mark,
             snap.reachable,
@@ -267,6 +266,8 @@ async def on_startup(bot, panels) -> str:
             snap.groups_verified,
             snap.api_version,
             snap.error,
+            snap.available_groups,
+            snap.missing_group_ids,
         )
 
     me = await bot.get_me()
@@ -342,6 +343,11 @@ async def run() -> None:
     from bot.handlers import build_root_router
 
     dp.include_router(build_root_router())
+
+    @dp.errors()
+    async def _on_error(event, exception):  # noqa: ANN001
+        log.exception("unhandled update error: %s", type(exception).__name__, exc_info=exception)
+        return True
 
     # -----------------------------------------------------------------------
     # Optional Redis storage
@@ -424,9 +430,13 @@ async def run() -> None:
             allowed_updates=dp.resolve_used_update_types(),
         )
 
-    except TelegramConflictError:
-        log.exception(
-            "Telegram polling conflict. Check for another bot instance."
+    except TelegramConflictError as exc:
+        log.error("telegram polling conflict: %s", exc)
+        print(
+            "\n[BLOCKED] Telegram polling conflict detected.\n"
+            "          Ensure only ONE bot instance is running for this BOT_TOKEN.\n"
+            "          Check Railway replicas/deployments and any local polling process.\n",
+            file=sys.stderr,
         )
         raise SystemExit(6)
 

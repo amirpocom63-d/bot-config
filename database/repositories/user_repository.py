@@ -25,7 +25,6 @@ async def get_or_create(
     tg_username: str | None = None,
     first_name: str | None = None,
     last_name: str | None = None,
-    referred_by_id: int | None = None,
 ) -> tuple[User, bool]:
     """Return ``(user, created)``. Creates the user and its wallet atomically."""
     user = await get_by_telegram_id(session, telegram_id)
@@ -49,7 +48,6 @@ async def get_or_create(
         tg_username=tg_username,
         first_name=first_name,
         last_name=last_name,
-        referred_by_id=referred_by_id,
     )
     session.add(user)
     await session.flush()

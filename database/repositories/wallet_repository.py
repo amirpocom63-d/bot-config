@@ -23,9 +23,12 @@ class InsufficientFunds(RuntimeError):
 class DuplicateTransaction(RuntimeError):
     """Raised when the same ledger reference is applied twice."""
 
-    def __init__(self, reference: str | None = None) -> None:
+    def __init__(self, reference: str | None = None):
         self.reference = reference
-        super().__init__(f"ledger reference already applied: {reference}")
+        message = "duplicate transaction reference"
+        if reference:
+            message = f"duplicate transaction reference: {reference}"
+        super().__init__(message)
 
 
 async def get_or_create_wallet(session: AsyncSession, user_id: int) -> Wallet:

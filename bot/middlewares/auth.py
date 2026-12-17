@@ -31,6 +31,23 @@ def is_admin(telegram_id: int | None) -> bool:
     return int(telegram_id) in set(settings.admin_ids)
 
 
+async def _safe_error_reply(event: TelegramObject) -> None:
+    """Best-effort user-facing error message; never raises."""
+    text = "⚠️ خطایی پیش آمد. لطفاً چند لحظه دیگر دوباره تلاش کنید."
+    try:
+        if isinstance(event, CallbackQuery):
+            try:
+                await event.answer("خطایی پیش آمد. دوباره تلاش کنید.", show_alert=True)
+            except Exception:
+                if event.message:
+                    await event.message.answer(text)
+        elif isinstance(event, Message):
+            await event.answer(text)
+    except Exception:
+        # Last resort: nothing more we can do.
+        return
+
+
 class AuthMiddleware(BaseMiddleware):
     """Resolve (or create) the user and expose ``db_user`` + ``session``."""
 
@@ -44,28 +61,48 @@ class AuthMiddleware(BaseMiddleware):
         if tg_user is None or tg_user.is_bot:
             return MISSING_CONTEXT
 
-        async with session_scope() as session:
-            user, created = await user_repository.get_or_create(
-                session,
-                tg_user.id,
-                tg_username=tg_user.username,
-                first_name=tg_user.first_name,
-                last_name=tg_user.last_name,
+        try:
+            async with session_scope() as session:
+                user, created = await user_repository.get_or_create(
+                    session,
+                    tg_user.id,
+                    tg_username=tg_user.username,
+                    first_name=tg_user.first_name,
+                    last_name=tg_user.last_name,
+                )
+                if created:
+                    log.info("new user registered: telegram_id=%s", tg_user.id)
+
+                if user.is_blocked:
+                    log.info("blocked user update ignored: telegram_id=%s", tg_user.id)
+                    if isinstance(event, CallbackQuery):
+                        await event.answer("حساب شما مسدود شده است.", show_alert=True)
+                    elif isinstance(event, Message):
+                        await event.answer("حساب شما مسدود شده است.")
+                    return MISSING_CONTEXT
+
+                data["db_user"] = user
+                data["session"] = session
+                data["is_admin"] = is_admin(tg_user.id)
+                try:
+                    return await handler(event, data)
+                except Exception:
+                    # Rollback will happen in session_scope; log with context.
+                    log.exception(
+                        "handler failed for telegram_id=%s update_type=%s",
+                        tg_user.id,
+                        type(event).__name__,
+                    )
+                    await _safe_error_reply(event)
+                    return MISSING_CONTEXT
+        except Exception:
+            log.exception(
+                "auth/db middleware failed for telegram_id=%s update_type=%s",
+                getattr(tg_user, "id", None),
+                type(event).__name__,
             )
-            if created:
-                log.info("new user registered: %s", tg_user.id)
-
-            if user.is_blocked:
-                if isinstance(event, CallbackQuery):
-                    await event.answer("حساب شما مسدود شده است.", show_alert=True)
-                elif isinstance(event, Message):
-                    await event.answer("حساب شما مسدود شده است.")
-                return MISSING_CONTEXT
-
-            data["db_user"] = user
-            data["session"] = session
-            data["is_admin"] = is_admin(tg_user.id)
-            return await handler(event, data)
+            await _safe_error_reply(event)
+            return MISSING_CONTEXT
 
 
 async def current_session(data: dict[str, Any]) -> AsyncSession:

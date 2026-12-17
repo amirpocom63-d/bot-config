@@ -317,11 +317,16 @@ class BasePanelClient:
 
         available = {(g.id, g.name) for g in groups}
         health.available_groups = sorted(available)
+        available_ids = [gid for gid, _ in health.available_groups]
         missing = [gid for gid in self.config.group_ids if gid not in {g[0] for g in available}]
         health.missing_group_ids = missing
         health.groups_verified = not missing
         if missing:
-            health.error = f"configured group id(s) not found: {missing}"
+            health.error = (
+                f"configured group id(s) not found: {missing}; "
+                f"available groups: {health.available_groups or 'none'}; "
+                f"set {self.service_type.upper()}_PANEL_GROUP_IDS to one of {available_ids or '[]'}"
+            )
         self.last_health = health
         return health
 
