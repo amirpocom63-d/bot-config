@@ -310,16 +310,22 @@ async def run() -> None:
     stop = asyncio.Event()
     worker = asyncio.create_task(recovery_loop(bot, panels, stop), name="recovery")
 
-    log.info("bot @%s starting long polling ...", settings.bot_token.split(":")[0][:6] + "…")
-    try:
-        from aiogram.exceptions import TelegramConflictError
+    
+# Remove any previous webhook before starting long polling.
+await bot.delete_webhook(drop_pending_updates=False)
+log.info("Telegram webhook removed successfully")
 
-        try:
-            await dp.start_polling(
-                bot,
-                handle_signals=False,
-                allowed_updates=dp.resolve_used_update_types(),
-            )
+log.info("Starting Telegram long polling...")
+try:
+    from aiogram.exceptions import TelegramConflictError
+
+    try:
+        await dp.start_polling(
+            bot,
+            handle_signals=False,
+            allowed_updates=dp.resolve_used_update_types(),
+        )
+
         except TelegramConflictError:
             print(
                 "\n[BLOCKED] توکن ربات در جای دیگری در حال polling است.\n"
