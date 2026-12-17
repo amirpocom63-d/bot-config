@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.context import get_state
 from bot.handlers.common import answer
+from bot.keyboards import admin as admin_kb
 from bot.keyboards import shop as shop_kb
 from bot.keyboards.account import service_detail_keyboard
 from bot.states.payment import PaymentStates
@@ -154,10 +155,16 @@ async def on_receipt(message: Message, state: FSMContext, session: AsyncSession,
 
     await _notify_admins(
         f"🧾 <b>رسید دریافت شد</b>\n"
-        f"سفارش: <code>{order.order_uuid}</code>\n"
+        f"سفارش: <code>{order.order_uuid}</code> (<code>#{order.id}</code>)\n"
         f"کاربر: <code>{db_user.telegram_id}</code>\n"
         f"مبلغ: <b>{format_toman(order.total_toman)} تومان</b>\n"
-        f"رسید: {media_type}"
+        f"رسید: {media_type}",
+        keyboard=admin_kb.order_detail_keyboard(
+            order.id,
+            can_approve=order.status
+            in (OrderStatus.PENDING, OrderStatus.AWAITING_PAYMENT, OrderStatus.MANUAL_REVIEW),
+            can_retry=False,
+        ),
     )
 
     await state.clear()

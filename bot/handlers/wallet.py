@@ -126,7 +126,7 @@ async def on_topup_receipt(message: Message, state: FSMContext, session: AsyncSe
         f"کاربر: <code>{db_user.telegram_id}</code>\n"
         f"مبلغ: <b>{format_toman(amount)} تومان</b>\n"
         f"شناسه: <code>{request.id}</code>",
-        reply_markup=topup_detail_keyboard(request.id),
+        keyboard=topup_detail_keyboard(request.id),
     )
 
 

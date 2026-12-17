@@ -20,8 +20,8 @@ from aiogram import Bot, Dispatcher
 from aiogram.types import Chat, Message, Update
 from aiogram.types import User as TgUser
 
-from bot.middlewares.auth import AuthMiddleware
-from bot.middlewares.throttling import ThrottlingMiddleware
+from bot.middlewares.auth import AuthMiddleware  # noqa: F401 - imported for parity
+from bot.middlewares.throttling import ThrottlingMiddleware  # noqa: F401
 
 NEW_USER_ID = 555666777
 
@@ -40,25 +40,11 @@ def _make_update(text: str = "/start", *, user_id: int = NEW_USER_ID) -> Update:
     return Update(update_id=1, message=message)
 
 
-_DISPATCHER: Dispatcher | None = None
-
-
 def _dispatcher() -> Dispatcher:
-    """Build the production dispatcher exactly once.
+    """Production dispatcher, shared process-wide (see ``build_test_dispatcher``)."""
+    from conftest import build_test_dispatcher
 
-    ``build_root_router()`` wires module-level router singletons, so it can
-    only be called once per process (the same as in ``bot.main``).
-    """
-    global _DISPATCHER
-    if _DISPATCHER is None:
-        from bot.handlers import build_root_router
-
-        dp = Dispatcher()
-        dp.update.outer_middleware(ThrottlingMiddleware())
-        dp.update.middleware(AuthMiddleware())
-        dp.include_router(build_root_router())
-        _DISPATCHER = dp
-    return _DISPATCHER
+    return build_test_dispatcher()
 
 
 async def _feed(monkeypatch, update: Update) -> list[dict]:

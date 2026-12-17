@@ -19,6 +19,32 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 # --------------------------------------------------------------------------- #
+# Shared dispatcher
+# --------------------------------------------------------------------------- #
+# ``build_root_router()`` wires module-level router *singletons*, so it can
+# only ever succeed once per process - exactly like in ``bot.main``. Tests that
+# drive a real update must therefore share one dispatcher.
+_SHARED_DISPATCHER = None
+
+
+def build_test_dispatcher():  # noqa: ANN201 - returns aiogram Dispatcher
+    """Return the process-wide dispatcher built exactly like production."""
+    global _SHARED_DISPATCHER
+    if _SHARED_DISPATCHER is None:
+        from aiogram import Dispatcher
+
+        from bot.handlers import build_root_router
+        from bot.middlewares.auth import AuthMiddleware
+        from bot.middlewares.throttling import ThrottlingMiddleware
+
+        dp = Dispatcher()
+        dp.update.outer_middleware(ThrottlingMiddleware())
+        dp.update.middleware(AuthMiddleware())
+        dp.include_router(build_root_router())
+        _SHARED_DISPATCHER = dp
+    return _SHARED_DISPATCHER
+
+# --------------------------------------------------------------------------- #
 # Deterministic, obviously fake environment
 # --------------------------------------------------------------------------- #
 _TMP = ROOT / "tests" / "_tmp"

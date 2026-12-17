@@ -101,6 +101,11 @@ class AuthMiddleware(BaseMiddleware):
                 data["db_user"] = user
                 data["session"] = session
                 data["is_admin"] = is_admin(tg_user.id)
+                # Handlers declare ``admin: bool``; aiogram resolves handler
+                # arguments from this dict by name, so both spellings must be
+                # present or every admin handler dies with
+                # "missing 1 required positional argument: 'admin'".
+                data["admin"] = data["is_admin"]
                 try:
                     return await handler(event, data)
                 except Exception:

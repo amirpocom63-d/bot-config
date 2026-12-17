@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from sqlalchemy import text
@@ -17,6 +18,49 @@ log = get_logger("bot.main")
 
 RECOVERY_INTERVAL = 60.0
 HEALTH_REFRESH_INTERVAL = 300.0
+
+# Exit code used when another process is polling with the same BOT_TOKEN.
+POLLING_CONFLICT_EXIT_CODE = 6
+# aiogram retries a failed getUpdates with a backoff capped at 5s, so this is
+# roughly one minute of *continuous* conflict - long enough to survive a normal
+# redeploy overlap, short enough to be noticed.
+POLLING_CONFLICT_ATTEMPTS = 15
+
+
+class _PollingConflictWatch(logging.Handler):
+    """Turn aiogram's silent polling conflict into a fatal, actionable error.
+
+    ``Dispatcher._listen_updates`` catches *every* exception from ``getUpdates``
+    and retries forever with backoff, so ``TelegramConflictError`` never
+    reaches ``run()``. The process then keeps "running" while receiving no
+    updates at all - which looks exactly like a bot that ignores /start.
+    """
+
+    def __init__(self, threshold: int = POLLING_CONFLICT_ATTEMPTS) -> None:
+        super().__init__(level=logging.ERROR)
+        self.threshold = threshold
+        self.hits = 0
+        self.given_up = False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001 - never break logging
+            return
+        if "TelegramConflictError" not in message:
+            return
+        self.hits += 1
+        if self.given_up or self.hits < self.threshold:
+            return
+        self.given_up = True
+        log.error(
+            "polling conflict persisted for %d attempts: another process is "
+            "using this BOT_TOKEN (extra Railway replica, an old deployment, "
+            "or a locally running bot). Exactly ONE instance may poll. "
+            "Exiting with code %d.",
+            self.hits,
+            POLLING_CONFLICT_EXIT_CODE,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -424,11 +468,44 @@ async def run() -> None:
             "Starting Telegram long polling..."
         )
 
-        await dp.start_polling(
-            bot,
-            handle_signals=False,
-            allowed_updates=dp.resolve_used_update_types(),
-        )
+        # aiogram swallows TelegramConflictError inside its backoff loop and
+        # retries forever, so a second poller on the same BOT_TOKEN leaves the
+        # process "alive" while it receives nothing. Supervise polling and give
+        # up with a clear exit code instead of pretending to work.
+        conflict_watch = _PollingConflictWatch()
+        dispatcher_logger = logging.getLogger("aiogram.dispatcher")
+        dispatcher_logger.addHandler(conflict_watch)
+        polling: asyncio.Task | None = None
+        try:
+            polling = asyncio.create_task(
+                dp.start_polling(
+                    bot,
+                    handle_signals=False,
+                    allowed_updates=dp.resolve_used_update_types(),
+                ),
+                name="polling",
+            )
+            while True:
+                try:
+                    await asyncio.wait_for(asyncio.shield(polling), timeout=5.0)
+                    break
+                except asyncio.TimeoutError:
+                    if conflict_watch.given_up:
+                        polling.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await polling
+                        print(
+                            "\n[BLOCKED] Telegram polling conflict persisted.\n"
+                            "          Another process is using this BOT_TOKEN.\n"
+                            "          Keep exactly ONE Railway replica and no local bot.\n",
+                            file=sys.stderr,
+                        )
+                        raise SystemExit(POLLING_CONFLICT_EXIT_CODE)
+                except BaseException:
+                    polling.cancel()
+                    raise
+        finally:
+            dispatcher_logger.removeHandler(conflict_watch)
 
     except TelegramConflictError as exc:
         log.error("telegram polling conflict: %s", exc)
