@@ -1,4 +1,15 @@
-"""Main menu and shared keyboards."""
+"""Main menu and shared keyboards.
+
+Button colours come from Bot API 9.4 (``InlineKeyboardButton.style``):
+
+* ``success`` - green, the main call to action
+* ``primary`` - blue, neutral navigation / information
+* ``danger``  - red, destructive or cancel actions
+* omitted     - the app's own default style
+
+Colours are applied by Telegram clients, so older clients simply ignore the
+field and show the usual default button.
+"""
 
 from __future__ import annotations
 
@@ -13,45 +24,50 @@ CB_BACK = "m:back"
 
 def main_menu(*, is_admin: bool = False) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    rows = [
-        ("🛍 خرید سرویس", "m:buy"),
-        ("📦 سرویس‌های من", "m:services"),
-        ("💰 کیف پول", "m:wallet"),
-        ("🔄 تمدید سرویس", "m:renew"),
-        ("📊 وضعیت مصرف", "m:usage"),
-        ("🎫 کد تخفیف", "m:discount"),
-        ("🎧 پشتیبانی", "m:support"),
-        ("📖 راهنمای اتصال", "m:guide"),
-        ("👤 حساب کاربری", "m:account"),
+    # (label, callback, style)
+    rows: list[tuple[str, str, str | None]] = [
+        ("🛍 خرید سرویس", "m:buy", "success"),
+        ("📦 سرویس‌های من", "m:services", "primary"),
+        ("💰 کیف پول", "m:wallet", "primary"),
+        ("🔄 تمدید سرویس", "m:renew", "primary"),
+        ("📊 وضعیت مصرف", "m:usage", "primary"),
+        ("🎫 کد تخفیف", "m:discount", "primary"),
+        ("🎧 پشتیبانی", "m:support", "primary"),
+        ("📖 راهنمای اتصال", "m:guide", "primary"),
+        ("👤 حساب کاربری", "m:account", "primary"),
     ]
-    for label, data in rows:
-        builder.button(text=label, callback_data=data)
+    for label, data, style in rows:
+        builder.button(text=label, callback_data=data, style=style)
     builder.adjust(2)
     if is_admin:
-        builder.row(InlineKeyboardButton(text="🛠 مدیریت", callback_data="adm:menu"))
+        builder.row(
+            InlineKeyboardButton(text="🛠 مدیریت", callback_data="adm:menu", style="primary")
+        )
     return builder.as_markup()
 
 
 def back_button(target: str = CB_BACK) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="↩️ بازگشت", callback_data=target)
+    builder.button(text="↩️ بازگشت", callback_data=target, style="primary")
     builder.adjust(1)
     return builder.as_markup()
 
 
-def confirm_cancel(*, confirm: str, confirm_label: str = "✅ تأیید", cancel: str = "m:cancel") -> InlineKeyboardMarkup:
+def confirm_cancel(
+    *, confirm: str, confirm_label: str = "✅ تأیید", cancel: str = "m:cancel"
+) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text=confirm_label, callback_data=confirm)
-    builder.button(text="❌ انصراف", callback_data=cancel)
+    builder.button(text=confirm_label, callback_data=confirm, style="success")
+    builder.button(text="❌ انصراف", callback_data=cancel, style="danger")
     builder.adjust(2)
     return builder.as_markup()
 
 
 def support_menu() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="✉️ ارسال پیام جدید", callback_data="sup:new")
-    builder.button(text="📂 تیکت‌های من", callback_data="sup:list")
-    builder.button(text="↩️ بازگشت", callback_data=CB_BACK)
+    builder.button(text="✉️ ارسال پیام جدید", callback_data="sup:new", style="success")
+    builder.button(text="📂 تیکت‌های من", callback_data="sup:list", style="primary")
+    builder.button(text="↩️ بازگشت", callback_data=CB_BACK, style="primary")
     builder.adjust(1)
     return builder.as_markup()
 
