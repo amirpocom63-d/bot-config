@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import BaseMiddleware
-from aiogram.types import CallbackQuery, Message, TelegramObject
+from aiogram.types import CallbackQuery, Message, TelegramObject, Update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
@@ -23,6 +23,22 @@ from utils.logger import get_logger
 log = get_logger(__name__)
 
 MISSING_CONTEXT: Any = None
+
+
+def inner_event(event: TelegramObject) -> TelegramObject:
+    """Unwrap an ``Update`` into the object handlers actually receive.
+
+    Update-level middlewares are handed the ``Update`` wrapper, which has **no**
+    ``from_user`` and no ``answer()``. Reading ``from_user`` straight off it
+    always yields ``None``, which silently skipped every handler (that is why
+    ``/start`` produced no reply).
+    """
+    if isinstance(event, Update):
+        try:
+            return event.event
+        except Exception:  # noqa: BLE001 - unknown/empty update type
+            return event
+    return event
 
 
 def is_admin(telegram_id: int | None) -> bool:
@@ -57,8 +73,9 @@ class AuthMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        tg_user = getattr(event, "from_user", None)
-        if tg_user is None or tg_user.is_bot:
+        tg_event = inner_event(event)
+        tg_user = getattr(tg_event, "from_user", None)
+        if tg_user is None or getattr(tg_user, "is_bot", False):
             return MISSING_CONTEXT
 
         try:
@@ -75,10 +92,10 @@ class AuthMiddleware(BaseMiddleware):
 
                 if user.is_blocked:
                     log.info("blocked user update ignored: telegram_id=%s", tg_user.id)
-                    if isinstance(event, CallbackQuery):
-                        await event.answer("حساب شما مسدود شده است.", show_alert=True)
-                    elif isinstance(event, Message):
-                        await event.answer("حساب شما مسدود شده است.")
+                    if isinstance(tg_event, CallbackQuery):
+                        await tg_event.answer("حساب شما مسدود شده است.", show_alert=True)
+                    elif isinstance(tg_event, Message):
+                        await tg_event.answer("حساب شما مسدود شده است.")
                     return MISSING_CONTEXT
 
                 data["db_user"] = user
@@ -96,17 +113,17 @@ class AuthMiddleware(BaseMiddleware):
                     log.exception(
                         "handler failed for telegram_id=%s update_type=%s",
                         tg_user.id,
-                        type(event).__name__,
+                        type(tg_event).__name__,
                     )
-                    await _safe_error_reply(event)
+                    await _safe_error_reply(tg_event)
                     return MISSING_CONTEXT
         except Exception:
             log.exception(
                 "auth/db middleware failed for telegram_id=%s update_type=%s",
                 getattr(tg_user, "id", None),
-                type(event).__name__,
+                type(tg_event).__name__,
             )
-            await _safe_error_reply(event)
+            await _safe_error_reply(tg_event)
             return MISSING_CONTEXT
 
 
@@ -117,4 +134,4 @@ async def current_session(data: dict[str, Any]) -> AsyncSession:
     return session
 
 
-__all__ = ["AuthMiddleware", "current_session", "is_admin"]
+__all__ = ["AuthMiddleware", "current_session", "inner_event", "is_admin"]

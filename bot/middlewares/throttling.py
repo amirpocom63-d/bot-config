@@ -14,6 +14,8 @@ from typing import Any
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
+from .auth import inner_event
+
 DEFAULT_LIMIT = 5
 DEFAULT_WINDOW = 3.0
 CALLBACK_LIMIT = 8
@@ -42,14 +44,15 @@ class ThrottlingMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        tg_user = getattr(event, "from_user", None)
-        if tg_user is None or tg_user.is_bot:
+        target = inner_event(event)
+        tg_user = getattr(target, "from_user", None)
+        if tg_user is None or getattr(tg_user, "is_bot", False):
             return await handler(event, data)
 
-        if isinstance(event, CallbackQuery):
+        if isinstance(target, CallbackQuery):
             allowed = self._allow(tg_user.id, CALLBACK_LIMIT, CALLBACK_WINDOW)
             alert = "لطفاً کمی صبر کنید."
-        elif isinstance(event, Message):
+        elif isinstance(target, Message):
             allowed = self._allow(tg_user.id, DEFAULT_LIMIT, DEFAULT_WINDOW)
             alert = "لطفاً کمی صبر کنید و دوباره تلاش کنید."
         else:
@@ -61,10 +64,10 @@ class ThrottlingMiddleware(BaseMiddleware):
         now = time.monotonic()
         if now - self._last_warn.get(tg_user.id, 0) > 3:
             self._last_warn[tg_user.id] = now
-            if isinstance(event, CallbackQuery):
-                await event.answer(alert, show_alert=True)
-            elif isinstance(event, Message):
-                await event.answer(alert)
+            if isinstance(target, CallbackQuery):
+                await target.answer(alert, show_alert=True)
+            elif isinstance(target, Message):
+                await target.answer(alert)
         return None
 
 
