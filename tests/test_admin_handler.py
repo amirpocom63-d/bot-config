@@ -91,6 +91,43 @@ async def test_admin_receipts_lists_orders(db, monkeypatch) -> None:
     assert any("رسید" in text for text in texts), texts
 
 
+async def test_order_detail_renders_with_payments(db, session, user, monkeypatch) -> None:
+    """``adm:order:<id>`` must render for an order that has a payment row.
+
+    Regression: ``cb_order_detail`` iterated ``order.payments`` on an order it
+    had loaded with ``session.get()``. That collection is lazy, and a lazy load
+    inside an async handler raises ``sqlalchemy.exc.MissingGreenlet``, so the
+    order detail screen never opened (the admin only got the generic error
+    alert, while ``bot.middlewares.auth`` logged the traceback).
+    """
+    from database.models import Payment, PaymentStatus
+    from services import purchase_service
+
+    order, _quote = await purchase_service.start_order(
+        session,
+        user_id=user.id,
+        service_type="tunnel",
+        volume_gb=5,
+        duration_days=30,
+    )
+    session.add(
+        Payment(
+            order_id=order.id,
+            provider="manual",
+            amount_toman=order.total_toman,
+            status=PaymentStatus.PENDING,
+        )
+    )
+    await session.commit()
+
+    update = _callback_update(f"adm:order:{order.id}", user_id=ADMIN_ID)
+    sent = await _feed(monkeypatch, update)
+
+    texts = [entry["text"] or "" for entry in sent]
+    assert any(f"سفارش #{order.id}" in text for text in texts), texts
+    assert not any("خطایی پیش آمد" in text for text in texts), texts
+
+
 async def test_non_admin_is_refused(db, monkeypatch) -> None:
     """A normal user must get the access-denied alert, not a crash."""
     update = _callback_update("adm:menu", user_id=111222333)

@@ -13,6 +13,7 @@ from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.keyboards import admin as admin_kb
@@ -149,7 +150,14 @@ async def cb_order_detail(callback: CallbackQuery, admin: bool, session: AsyncSe
     order_id = int(callback.data.split(":")[2])
     if not await _guard(callback, admin):
         return
-    order = await session.get(Order, order_id)
+    result = await session.execute(
+        select(Order)
+        .where(Order.id == order_id)
+        # ``order.payments`` is a collection: loading it lazily inside an async
+        # handler raises MissingGreenlet, so it must be eager-loaded here.
+        .options(selectinload(Order.payments))
+    )
+    order = result.scalar_one_or_none()
     if order is None:
         await callback.answer("سفارش پیدا نشد.", show_alert=True)
         return
