@@ -1,0 +1,78 @@
+"""Identity middleware.
+
+* every update is mapped to a database row keyed by Telegram ID
+* blocked users are stopped before any handler runs
+* the open session is handed to the handler and committed afterwards
+* admin rights come exclusively from ``ADMIN_IDS`` - never from a username
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from aiogram import BaseMiddleware
+from aiogram.types import CallbackQuery, Message, TelegramObject
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config import settings
+from database.repositories import user_repository
+from database.session import session_scope
+from utils.logger import get_logger
+
+log = get_logger(__name__)
+
+MISSING_CONTEXT: Any = None
+
+
+def is_admin(telegram_id: int | None) -> bool:
+    if telegram_id is None:
+        return False
+    return int(telegram_id) in set(settings.admin_ids)
+
+
+class AuthMiddleware(BaseMiddleware):
+    """Resolve (or create) the user and expose ``db_user`` + ``session``."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        tg_user = getattr(event, "from_user", None)
+        if tg_user is None or tg_user.is_bot:
+            return MISSING_CONTEXT
+
+        async with session_scope() as session:
+            user, created = await user_repository.get_or_create(
+                session,
+                tg_user.id,
+                tg_username=tg_user.username,
+                first_name=tg_user.first_name,
+                last_name=tg_user.last_name,
+            )
+            if created:
+                log.info("new user registered: %s", tg_user.id)
+
+            if user.is_blocked:
+                if isinstance(event, CallbackQuery):
+                    await event.answer("حساب شما مسدود شده است.", show_alert=True)
+                elif isinstance(event, Message):
+                    await event.answer("حساب شما مسدود شده است.")
+                return MISSING_CONTEXT
+
+            data["db_user"] = user
+            data["session"] = session
+            data["is_admin"] = is_admin(tg_user.id)
+            return await handler(event, data)
+
+
+async def current_session(data: dict[str, Any]) -> AsyncSession:
+    session = data.get("session")
+    if session is None:
+        raise RuntimeError("session middleware did not run")
+    return session
+
+
+__all__ = ["AuthMiddleware", "current_session", "is_admin"]

@@ -1,0 +1,12 @@
+from aiogram.fsm.state import State, StatesGroup
+
+
+class AdminStates(StatesGroup):
+    broadcast = State()
+    set_price = State()
+    discount_create = State()
+    user_search = State()
+    reply = State()
+
+
+__all__ = ["AdminStates"]

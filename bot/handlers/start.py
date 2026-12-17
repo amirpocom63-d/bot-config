@@ -1,0 +1,103 @@
+"""/start, main menu and static pages (guide / account)."""
+
+from __future__ import annotations
+
+from aiogram import F, Router
+from aiogram.filters import Command, CommandObject
+from aiogram.types import CallbackQuery, Message
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from bot.context import get_state
+from bot.handlers.common import active_service_count, answer, completed_spending, money
+from bot.keyboards.main import back_button, main_menu
+from database.models import User
+from database.repositories import wallet_repository
+from utils.helpers import esc
+from utils.validators import format_toman
+
+router = Router(name="start")
+
+
+async def welcome_text(session: AsyncSession, user: User) -> str:
+    state = get_state()
+    balance = await wallet_repository.get_balance(session, user.id)
+    services = await active_service_count(session, user.id)
+    spending = await completed_spending(session, user.id)
+    name = esc(user.first_name or user.tg_username or "عزیز")
+
+    lines = [
+        f"سلام {name} عزیز ❤️ به فروشگاه اختصاصی سرویس خوش آمدید.",
+        "",
+        f"🆔 شناسه کاربر: <code>{user.telegram_id}</code>",
+        f"💰 موجودی کیف پول: <b>{format_toman(balance)} تومان</b>",
+        f"📦 سرویس‌های فعال: <b>{services}</b>",
+        f"🛒 مجموع خریدهای تکمیل‌شده: <b>{format_toman(spending)} تومان</b>",
+    ]
+
+    tunnel_ok = state.panels.sales_enabled("tunnel")
+    direct_ok = state.panels.sales_enabled("direct")
+    if not tunnel_ok or not direct_ok:
+        lines += ["", "⚠️ بخشی از سرویس‌ها موقتاً غیرفعال است و به‌زودی برطرف می‌شود."]
+    return "\n".join(lines)
+
+
+@router.message(Command("start"))
+async def cmd_start(message: Message, command: CommandObject, db_user: User, session: AsyncSession):
+    text = await welcome_text(session, db_user)
+    await message.answer(text, reply_markup=main_menu(is_admin=db_user.is_admin or False))
+
+
+@router.callback_query(F.data == "m:back")
+async def cb_back(callback: CallbackQuery, db_user: User, session: AsyncSession):
+    await answer(callback)
+    await callback.message.edit_text(
+        await welcome_text(session, db_user),
+        reply_markup=main_menu(is_admin=callback.from_user.id in _admin_ids()),
+    )
+
+
+def _admin_ids() -> set[int]:
+    from config import settings
+
+    return set(settings.admin_ids)
+
+
+@router.callback_query(F.data == "m:guide")
+async def cb_guide(callback: CallbackQuery, db_user: User):
+    await answer(callback)
+    text = (
+        "📖 <b>راهنمای اتصال</b>\n\n"
+        "۱. از منوی «📦 سرویس‌های من» سرویس مورد نظر را انتخاب کنید.\n"
+        "۲. روی «📥 دریافت مجدد کانفیگ» بزنید تا لینک اشتراک نمایش داده شود.\n"
+        "۳. لینک را در یکی از کلاینت‌های زیر وارد کنید:\n"
+        "   • v2rayNG (اندروید)\n"
+        "   • Streisand (آیفون)\n"
+        "   • NekoBox\n"
+        "   • Clash / sing-box\n"
+        "۴. برای ورود سریع‌تر می‌توانید از QR استفاده کنید.\n\n"
+        "اگر اتصال برقرار نشد، از «🎧 پشتیبانی» پیام بدهید."
+    )
+    await callback.message.edit_text(text, reply_markup=back_button())
+
+
+@router.callback_query(F.data == "m:account")
+async def cb_account(callback: CallbackQuery, db_user: User, session: AsyncSession):
+    await answer(callback)
+    balance = await wallet_repository.get_balance(session, db_user.id)
+    services = await active_service_count(session, db_user.id)
+    spending = await completed_spending(session, db_user.id)
+
+    text = (
+        "👤 <b>حساب کاربری</b>\n\n"
+        f"🆔 شناسه تلگرام: <code>{db_user.telegram_id}</code>\n"
+        f"📛 نام: {esc(db_user.first_name or '—')}\n"
+        f"📛 نام کاربری: @{esc(db_user.tg_username or '—')}\n"
+        f"💰 موجودی: <b>{format_toman(balance)} تومان</b>\n"
+        f"📦 سرویس‌های فعال: <b>{services}</b>\n"
+        f"🛒 خریدهای تکمیل‌شده: <b>{format_toman(spending)} تومان</b>\n"
+        f"🎫 وضعیت: {'فعال ✅' if not db_user.is_blocked else 'مسدود ❌'}"
+    )
+    await callback.message.edit_text(text, reply_markup=back_button())
+
+
+__all__ = ["router", "welcome_text"]
