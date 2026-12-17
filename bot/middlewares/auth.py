@@ -87,7 +87,12 @@ class AuthMiddleware(BaseMiddleware):
                 try:
                     return await handler(event, data)
                 except Exception:
-                    # Rollback will happen in session_scope; log with context.
+                    # Discard the broken transaction so session_scope does not
+                    # try to commit it (and so the user gets exactly one reply).
+                    try:
+                        await session.rollback()
+                    except Exception:  # noqa: BLE001 - rollback may itself fail
+                        pass
                     log.exception(
                         "handler failed for telegram_id=%s update_type=%s",
                         tg_user.id,
