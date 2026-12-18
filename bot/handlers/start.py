@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
+from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,9 +20,25 @@ from utils.validators import format_toman
 router = Router(name="start")
 
 
+async def _greeting(session: AsyncSession, user: User, name: str) -> str:
+    """First line of the welcome message.
+
+    The admin can override it with ``/setwelcome`` (or the settings screen);
+    ``{name}`` inside the custom text is replaced with the visitor's name.
+    """
+    default = f"سلام {name} عزیز ❤️ به فروشگاه اختصاصی سرویس خوش آمدید."
+    try:
+        custom = (await settings_repo.get_raw(session, "welcome_text") or "").strip()
+    except Exception:  # noqa: BLE001 - a missing table must not break /start
+        return default
+    if not custom:
+        return default
+    return custom.replace("{name}", name)
+
+
 async def welcome_text(session: AsyncSession, user: User) -> str:
     name = esc(user.first_name or user.tg_username or "عزیز")
-    lines = [f"سلام {name} عزیز ❤️ به فروشگاه اختصاصی سرویس خوش آمدید.", ""]
+    lines = [await _greeting(session, user, name), ""]
 
     try:
         balance = await wallet_repository.get_balance(session, user.id)
@@ -74,8 +91,10 @@ async def cmd_start(message: Message, command: CommandObject, db_user: User, ses
 
 
 @router.callback_query(F.data == "m:back")
-async def cb_back(callback: CallbackQuery, db_user: User, session: AsyncSession):
+async def cb_back(callback: CallbackQuery, state: FSMContext, db_user: User, session: AsyncSession):
     await answer(callback)
+    # Any menu button abandons the flow that was in progress.
+    await state.clear()
     await callback.message.edit_text(
         await welcome_text(session, db_user),
         reply_markup=main_menu(is_admin=callback.from_user.id in _admin_ids()),
@@ -121,8 +140,9 @@ def _admin_ids() -> set[int]:
 
 
 @router.callback_query(F.data == "m:guide")
-async def cb_guide(callback: CallbackQuery, db_user: User):
+async def cb_guide(callback: CallbackQuery, state: FSMContext):
     await answer(callback)
+    await state.clear()
     text = (
         "📖 <b>راهنمای اتصال</b>\n\n"
         "۱. از منوی «📦 سرویس‌های من» سرویس مورد نظر را انتخاب کنید.\n"
@@ -139,8 +159,9 @@ async def cb_guide(callback: CallbackQuery, db_user: User):
 
 
 @router.callback_query(F.data == "m:account")
-async def cb_account(callback: CallbackQuery, db_user: User, session: AsyncSession):
+async def cb_account(callback: CallbackQuery, state: FSMContext, db_user: User, session: AsyncSession):
     await answer(callback)
+    await state.clear()
     balance = await wallet_repository.get_balance(session, db_user.id)
     services = await active_service_count(session, db_user.id)
     spending = await completed_spending(session, db_user.id)

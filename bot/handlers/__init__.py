@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from aiogram import Router
 
-from . import admin, common, payment, services, shop, start, support, wallet
+from . import admin, common, misc, payment, services, shop, start, support, wallet
 
 
 def build_root_router() -> Router:
@@ -21,6 +21,8 @@ def build_root_router() -> Router:
     root.include_router(wallet.router)
     root.include_router(support.router)
     root.include_router(admin.router)
+    # Always last: it only collects callbacks / messages nothing else wanted.
+    root.include_router(misc.router)
     return root
 
 

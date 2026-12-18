@@ -201,20 +201,24 @@ def remaining_gb(service: Service) -> float | None:
 
 
 def describe(service: Service, *, live: bool = True, updated_at: datetime | None = None) -> str:
-    from utils.helpers import esc, human_datetime, service_label
+    from utils.helpers import esc, human_datetime, human_jalali, progress_bar, service_label
     from utils.validators import format_bytes
 
     used = service.lifetime_used_bytes or service.used_traffic_bytes or 0
+    limit = service.data_limit_bytes or service.initial_volume_bytes
+    percent = (used / limit * 100.0) if limit else 0.0
+
     lines = [
         f"نوع: <b>{service_label(service.panel)}</b>",
         f"کاربر پنل: <code>{esc(service.panel_username)}</code>",
         f"حجم خریداری‌شده: <b>{format_bytes(service.initial_volume_bytes)}</b>",
-        f"حجم مصرف‌شده: <b>{format_bytes(used)}</b>",
+        f"حجم مصرف‌شده: <b>{format_bytes(used)}</b> ({percent:.0f}٪)",
+        f"{progress_bar(percent)}",
     ]
     if service.data_limit_bytes:
         lines.append(f"حجم باقی‌مانده: <b>{format_bytes(max(0, service.data_limit_bytes - used))}</b>")
-    lines.append(f"تاریخ خرید: {human_datetime(service.created_at)}")
-    lines.append(f"تاریخ انقضا: {human_datetime(service.expire_at)}")
+    lines.append(f"تاریخ خرید: {human_datetime(service.created_at)} · {human_jalali(service.created_at)}")
+    lines.append(f"تاریخ انقضا: {human_datetime(service.expire_at)} · {human_jalali(service.expire_at)}")
     lines.append(f"وضعیت: <b>{service.status}</b>")
     stamp = service.last_synced_at or updated_at
     if live and stamp:

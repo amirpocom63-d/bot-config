@@ -66,6 +66,34 @@ def human_datetime(value: datetime | None) -> str:
     return local.strftime("%Y-%m-%d %H:%M")
 
 
+def human_date(value: datetime | None) -> str:
+    """Gregorian date part of :func:`human_datetime`, e.g. ``2026-12-18``."""
+    if value is None:
+        return "—"
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone().strftime("%Y-%m-%d")
+
+
+def human_jalali(value: datetime | None) -> str:
+    """The same date in the Jalali calendar, e.g. ``1404/09/27``."""
+    from utils.jalali import jalali_date
+
+    if value is None:
+        return "—"
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return jalali_date(value.astimezone())
+
+
+def progress_bar(percent: float | None, width: int = 10) -> str:
+    """``78.5`` -> ``█████████░`` - a plain text usage meter."""
+    if percent is None:
+        percent = 0.0
+    filled = int(round(max(0.0, min(100.0, float(percent))) / 100.0 * width))
+    return "█" * filled + "░" * (width - filled)
+
+
 def days_left(expire: datetime | None) -> int | None:
     if expire is None:
         return None

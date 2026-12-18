@@ -185,6 +185,37 @@ async def on_receipt_text(message: Message):
     await message.answer("❌ لطفاً رسید را به‌صورت عکس یا فایل ارسال کنید.")
 
 
+@router.callback_query(F.data == "pay:resume")
+async def cb_resume_payment(callback: CallbackQuery, state: FSMContext, session: AsyncSession, db_user: User):
+    """Pick up the newest order that was never paid.
+
+    Menu buttons now clear the FSM (any button cancels the running flow), so
+    without this an abandoned invoice would be unreachable and the customer
+    would have to place the order again.
+    """
+    await answer(callback)
+    result = await session.execute(
+        select(Order)
+        .where(
+            Order.user_id == db_user.id,
+            Order.status.in_((OrderStatus.PENDING, OrderStatus.AWAITING_PAYMENT)),
+        )
+        .order_by(Order.created_at.desc())
+        .limit(1)
+    )
+    order = result.scalar_one_or_none()
+    if order is None:
+        await callback.answer("سفارش در انتظار پرداختی وجود ندارد.", show_alert=True)
+        return
+
+    await state.set_state(PurchaseStates.payment)
+    await state.update_data(order_uuid=order.order_uuid)
+
+    from bot.handlers.shop import _show_payment
+
+    await _show_payment(callback.message, order, session, db_user)
+
+
 @router.callback_query(PurchaseStates.payment, F.data == "pay:discount")
 async def cb_enter_order_discount(callback: CallbackQuery, state: FSMContext):
     await answer(callback)
@@ -192,6 +223,23 @@ async def cb_enter_order_discount(callback: CallbackQuery, state: FSMContext):
     await callback.message.answer(
         "🎫 <b>کد تخفیف</b>\n\nکد را به‌صورت متن ارسال کنید تا روی همین سفارش اعمال شود."
     )
+
+
+@router.callback_query(PurchaseStates.entering_discount, F.data == "pay:enter_discount")
+async def cb_enter_discount_hint(callback: CallbackQuery, state: FSMContext):
+    """«✍️ وارد کردن کد» on the discount keyboard: re-prompt the user.
+
+    The button used to have no handler at all, so pressing it left the
+    callback hanging with the spinner running forever.
+    """
+    await answer(callback, "کد تخفیف را به‌صورت متن بفرستید.", alert=True)
+    try:
+        await callback.message.edit_text(
+            "🎫 <b>کد تخفیف</b>\n\nکد را به‌صورت متن ارسال کنید:",
+            reply_markup=shop_kb.discount_keyboard(),
+        )
+    except Exception:  # noqa: BLE001 - "message is not modified"
+        pass
 
 
 @router.message(PaymentStates.entering_order_discount, F.text)

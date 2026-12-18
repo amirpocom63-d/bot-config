@@ -42,10 +42,13 @@ def service_detail_keyboard(service_id: int) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-def wallet_keyboard() -> InlineKeyboardMarkup:
+def wallet_keyboard(*, has_unpaid: bool = False) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="➕ افزایش موجودی", callback_data="wal:topup", style="success")
     builder.button(text="📜 تاریخچه تراکنش‌ها", callback_data="wal:history", style="primary")
+    if has_unpaid:
+        # The order survives an aborted flow; give the user a way back to it.
+        builder.button(text="🧾 ادامهٔ پرداخت", callback_data="pay:resume", style="success")
     builder.button(text="↩️ بازگشت", callback_data="m:back", style="primary")
     builder.adjust(1)
     return builder.as_markup()

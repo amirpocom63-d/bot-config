@@ -34,7 +34,7 @@ from database.models import (
 from database.repositories import user_repository, wallet_repository
 from panels.health_check import build_reports, format_report
 from services import recovery_service, support_service, wallet_service
-from utils.helpers import esc, human_datetime, service_label
+from utils.helpers import esc, human_datetime, human_jalali, service_label
 from utils.validators import format_toman
 
 router = Router(name="admin")
@@ -61,9 +61,11 @@ async def _log(session: AsyncSession, admin_id: int, action: str, target: str | 
 # dashboard
 # --------------------------------------------------------------------------- #
 @router.callback_query(F.data == "adm:menu")
-async def cb_admin_menu(callback: CallbackQuery, admin: bool):
+async def cb_admin_menu(callback: CallbackQuery, admin: bool, state: FSMContext):
     if not await _guard(callback, admin):
         return
+    # Back to the menu always abandons whatever flow was in progress.
+    await state.clear()
     await callback.message.edit_text("🛠 <b>پنل مدیریت</b>", reply_markup=admin_kb.admin_menu_keyboard())
 
 
@@ -375,11 +377,11 @@ async def on_find_user(message: Message, state: FSMContext, session: AsyncSessio
     await _show_user(message, session, int(raw))
 
 
-async def _show_user(message: Message, session: AsyncSession, telegram_id: int) -> None:
+async def _user_view(session: AsyncSession, telegram_id: int) -> tuple[str, object] | None:
+    """Build the (text, keyboard) of a single user's admin page."""
     user = await user_repository.get_by_telegram_id(session, telegram_id)
     if user is None:
-        await message.answer("❌ کاربر پیدا نشد.")
-        return
+        return None
 
     balance = await wallet_repository.get_balance(session, user.id)
     services = (
@@ -394,18 +396,26 @@ async def _show_user(message: Message, session: AsyncSession, telegram_id: int) 
     from aiogram.utils.keyboard import InlineKeyboardBuilder
 
     builder = InlineKeyboardBuilder()
+    builder.button(
+        text="➕ افزایش موجودی", callback_data=f"adm:bal:add:{user.telegram_id}", style="success"
+    )
+    builder.button(
+        text="➖ کسر موجودی", callback_data=f"adm:bal:sub:{user.telegram_id}", style="danger"
+    )
     if user.is_blocked:
-        builder.button(text="✅ رفع مسدودی", callback_data=f"adm:unblock:{user.telegram_id}")
+        builder.button(text="✅ رفع مسدودی", callback_data=f"adm:unblock:{user.telegram_id}", style="success")
     else:
-        builder.button(text="🚫 مسدودسازی", callback_data=f"adm:block:{user.telegram_id}")
-    builder.button(text="↩️ بازگشت", callback_data="adm:menu")
-    builder.adjust(1)
+        builder.button(text="🚫 مسدودسازی", callback_data=f"adm:block:{user.telegram_id}", style="danger")
+    builder.button(text="👥 همه کاربران", callback_data="adm:users", style="primary")
+    builder.button(text="↩️ بازگشت", callback_data="adm:menu", style="primary")
+    builder.adjust(2, 1, 1)
 
     lines = [
         f"👤 <b>کاربر</b> <code>{user.telegram_id}</code>",
         f"نام: {esc(user.first_name or '—')} | @{esc(user.tg_username or '—')}",
         f"کیف پول: <b>{format_toman(balance)}</b> تومان",
         f"مسدود: {'بله' if user.is_blocked else 'خیر'}",
+        f"عضویت: {human_datetime(user.created_at)} · {human_jalali(user.created_at)}",
         "",
         "📦 سرویس‌ها:",
     ]
@@ -425,7 +435,196 @@ async def _show_user(message: Message, session: AsyncSession, telegram_id: int) 
     if not orders:
         lines.append("  —")
 
-    await message.answer("\n".join(lines), reply_markup=builder.as_markup())
+    return "\n".join(lines), builder.as_markup()
+
+
+async def _show_user(message: Message, session: AsyncSession, telegram_id: int) -> None:
+    view = await _user_view(session, telegram_id)
+    if view is None:
+        await message.answer("❌ کاربر پیدا نشد.")
+        return
+    text, keyboard = view
+    await message.answer(text, reply_markup=keyboard)
+
+
+async def _show_user_cb(callback: CallbackQuery, session: AsyncSession, telegram_id: int) -> None:
+    view = await _user_view(session, telegram_id)
+    if view is None:
+        await callback.answer("کاربر پیدا نشد.", show_alert=True)
+        return
+    text, keyboard = view
+    await callback.message.edit_text(text, reply_markup=keyboard)
+
+
+# --------------------------------------------------------------------------- #
+# users list (paginated)
+# --------------------------------------------------------------------------- #
+USERS_PAGE_SIZE = 8
+
+
+async def _render_users(callback: CallbackQuery, session: AsyncSession, *, page: int) -> None:
+    page = max(0, page)
+    total = int((await session.execute(select(func.count()).select_from(User))).scalar() or 0)
+    rows = (
+        await session.execute(
+            select(User).order_by(User.id.desc()).offset(page * USERS_PAGE_SIZE).limit(USERS_PAGE_SIZE + 1)
+        )
+    ).scalars().all()
+    has_next = len(rows) > USERS_PAGE_SIZE
+    rows = rows[:USERS_PAGE_SIZE]
+
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+    if not rows:
+        await callback.message.edit_text(
+            "👥 <b>کاربران</b>\n\nکاربری ثبت نشده است.",
+            reply_markup=admin_kb.admin_menu_keyboard(),
+        )
+        return
+
+    lines = [
+        f"👥 <b>کاربران</b> — صفحه {page + 1} · مجموع {total}",
+        "",
+    ]
+    builder = InlineKeyboardBuilder()
+    for row in rows:
+        name = esc(row.first_name or row.tg_username or "—")
+        mark = "🚫" if row.is_blocked else "•"
+        lines.append(f"{mark} {name} · <code>{row.telegram_id}</code>")
+        builder.button(
+            text=f"{name} ({row.telegram_id})", callback_data=f"adm:u:{row.telegram_id}", style="primary"
+        )
+    if page > 0:
+        builder.button(text="⬅️ قبلی", callback_data=f"adm:users:{page - 1}", style="primary")
+    if has_next:
+        builder.button(text="➡️ بعدی", callback_data=f"adm:users:{page + 1}", style="primary")
+    builder.button(text="🔄 به‌روزرسانی", callback_data=f"adm:users:{page}", style="primary")
+    builder.button(text="↩️ بازگشت", callback_data="adm:menu", style="primary")
+    builder.adjust(1, 2)
+    await callback.message.edit_text("\n".join(lines), reply_markup=builder.as_markup())
+
+
+@router.callback_query(F.data == "adm:users")
+async def cb_users(callback: CallbackQuery, admin: bool, session: AsyncSession):
+    if not await _guard(callback, admin):
+        return
+    await _render_users(callback, session, page=0)
+
+
+@router.callback_query(F.data.startswith("adm:users:"))
+async def cb_users_page(callback: CallbackQuery, admin: bool, session: AsyncSession):
+    if not await _guard(callback, admin):
+        return
+    try:
+        page = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        page = 0
+    await _render_users(callback, session, page=page)
+
+
+@router.callback_query(F.data.startswith("adm:u:"))
+async def cb_user_detail(callback: CallbackQuery, admin: bool, session: AsyncSession):
+    if not await _guard(callback, admin):
+        return
+    try:
+        telegram_id = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        await callback.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    await _show_user_cb(callback, session, telegram_id)
+
+
+# --------------------------------------------------------------------------- #
+# balance adjustment
+# --------------------------------------------------------------------------- #
+@router.callback_query(F.data.startswith("adm:bal:"))
+async def cb_balance_prompt(callback: CallbackQuery, admin: bool, state: FSMContext):
+    if not await _guard(callback, admin):
+        return
+    # adm:bal:add:<telegram_id> / adm:bal:sub:<telegram_id>
+    parts = callback.data.split(":")
+    if len(parts) != 4 or parts[2] not in ("add", "sub"):
+        await callback.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    mode, telegram_id = parts[2], int(parts[3])
+
+    await state.set_state(AdminStates.user_balance)
+    await state.update_data(bal_mode=mode, bal_user=telegram_id)
+
+    label = "➕ افزایش موجودی" if mode == "add" else "➖ کسر موجودی"
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+    builder = InlineKeyboardBuilder()
+    builder.button(text="↩️ بازگشت", callback_data=f"adm:u:{telegram_id}", style="primary")
+    builder.adjust(1)
+    await callback.message.answer(
+        f"{label} برای <code>{telegram_id}</code>\n\nمبلغ را به تومان بفرستید:",
+        reply_markup=builder.as_markup(),
+    )
+
+
+@router.message(AdminStates.user_balance, F.text)
+async def on_admin_balance(message: Message, state: FSMContext, session: AsyncSession, admin: bool):
+    from bot.middlewares.auth import is_admin as _is_admin
+
+    if not admin and not _is_admin(message.from_user.id):
+        return
+
+    data = await state.get_data()
+    mode = data.get("bal_mode")
+    telegram_id = int(data.get("bal_user") or 0)
+    raw = (message.text or "").strip().replace(",", "").replace("٬", "")
+    await state.clear()
+
+    if not raw.isdigit() or int(raw) <= 0:
+        await message.answer("❌ مبلغ باید عدد بزرگ‌تر از صفر باشد.")
+        return
+
+    user = await user_repository.get_by_telegram_id(session, telegram_id)
+    if user is None:
+        await message.answer("❌ کاربر پیدا نشد.")
+        return
+
+    amount = int(raw)
+    try:
+        if mode == "add":
+            await wallet_repository.credit(
+                session,
+                user_id=user.id,
+                amount_toman=amount,
+                kind="admin_adjust",
+                note=f"افزایش دستی توسط {message.from_user.id}",
+            )
+        else:
+            await wallet_repository.debit(
+                session,
+                user_id=user.id,
+                amount_toman=amount,
+                kind="admin_adjust",
+                note=f"کسر دستی توسط {message.from_user.id}",
+            )
+    except Exception as exc:  # noqa: BLE001 - insufficient funds, duplicate ref, ...
+        from utils.logger import get_logger
+
+        get_logger(__name__).warning("admin balance adjust failed: %s", type(exc).__name__)
+        await message.answer("❌ انجام نشد؛ موجودی برای این عملیات کافی نیست.")
+        return
+
+    await _log(
+        session,
+        message.from_user.id,
+        "balance_add" if mode == "add" else "balance_sub",
+        str(telegram_id),
+        details=str(amount),
+    )
+    await session.commit()
+
+    balance = await wallet_repository.get_balance(session, user.id)
+    await message.answer(
+        f"✅ انجام شد.\nکاربر: <code>{telegram_id}</code>\nمبلغ: <b>{format_toman(amount)}</b> تومان\n"
+        f"موجودی جدید: <b>{format_toman(balance)}</b> تومان"
+    )
+    await _show_user(message, session, telegram_id)
 
 
 @router.callback_query(F.data.startswith("adm:block:"))
@@ -579,6 +778,10 @@ async def cb_ticket_detail(callback: CallbackQuery, admin: bool, session: AsyncS
     if ticket is None:
         await callback.answer("تیکت پیدا نشد.", show_alert=True)
         return
+    await _render_ticket(callback, session, ticket)
+
+
+async def _render_ticket(callback: CallbackQuery, session: AsyncSession, ticket) -> None:
     messages = await support_service.recent_messages(session, ticket.id, limit=20)
     lines = [f"🎫 <b>تیکت {ticket.ticket_no}</b> · {ticket.state}", ""]
     for msg in messages:
@@ -587,6 +790,29 @@ async def cb_ticket_detail(callback: CallbackQuery, admin: bool, session: AsyncS
     await callback.message.edit_text(
         "\n".join(lines), reply_markup=admin_kb.ticket_detail_keyboard(ticket.id)
     )
+
+
+@router.callback_query(F.data.startswith("adm:close:"))
+async def cb_close_ticket(callback: CallbackQuery, admin: bool, session: AsyncSession):
+    """«✅ بستن تیکت» - it used to have no handler, so the button did nothing."""
+    if not await _guard(callback, admin):
+        return
+    from database.models import SupportTicket
+
+    ticket_id = int(callback.data.split(":")[2])
+    ticket = await session.get(SupportTicket, ticket_id)
+    if ticket is None:
+        await callback.answer("تیکت پیدا نشد.", show_alert=True)
+        return
+    if ticket.state == TicketState.CLOSED:
+        await callback.answer("این تیکت قبلاً بسته شده است.", show_alert=True)
+        return
+
+    ticket.state = TicketState.CLOSED
+    await _log(session, callback.from_user.id, "ticket_close", target=ticket.ticket_no)
+    await session.commit()
+    await callback.answer("✅ تیکت بسته شد.")
+    await _render_ticket(callback, session, ticket)
 
 
 @router.callback_query(F.data.startswith("adm:reply:"))
@@ -655,28 +881,62 @@ async def on_admin_ticket_reply(message: Message, state: FSMContext, session: As
 
 @router.message(AdminStates.broadcast, F.text)
 async def on_broadcast(message: Message, state: FSMContext, session: AsyncSession):
+    """Store the text and show a preview - nothing is sent before confirming."""
     text = (message.text or "").strip()
     if not text:
         await message.answer("❌ متن خالی است.")
         return
-    await state.clear()
-    await _log(session, message.from_user.id, "broadcast_start", details=text[:200])
 
-    from bot.context import get_state
+    result = await session.execute(select(User.telegram_id).where(User.is_blocked.is_(False)))
+    recipients = [row[0] for row in result.all()]
+
+    await state.set_state(AdminStates.broadcast_confirm)
+    await state.update_data(broadcast_text=text, broadcast_count=len(recipients))
+    await message.answer(
+        f"📣 <b>پیش‌نمایش پیام همگانی</b>\n\n"
+        f"👥 تعداد گیرندگان: <b>{len(recipients)}</b>\n\n"
+        "————————\n"
+        f"{text}\n"
+        "————————\n\n"
+        "برای ارسال «✅ تأیید» را بزنید.",
+        reply_markup=admin_kb.confirm_keyboard("broadcast"),
+    )
+
+
+@router.callback_query(AdminStates.broadcast_confirm, F.data == "adm:yes:broadcast")
+async def cb_broadcast_confirm(callback: CallbackQuery, state: FSMContext, session: AsyncSession, admin: bool):
+    if not await _guard(callback, admin):
+        return
+    data = await state.get_data()
+    text = data.get("broadcast_text") or ""
+    await state.clear()
+
+    if not text:
+        await callback.answer("متن پیام پیدا نشد.", show_alert=True)
+        return
+
+    await _log(session, callback.from_user.id, "broadcast", details=text[:200])
+    await callback.answer("📣 در حال ارسال ...")
 
     bot = _bot()
-    sent = 0
-    failed = 0
+    if bot is None:
+        await callback.message.answer("❌ ربات در دسترس نیست؛ ارسال انجام نشد.")
+        return
+
     result = await session.execute(select(User.telegram_id).where(User.is_blocked.is_(False)))
     ids = [row[0] for row in result.all()]
+
+    sent = 0
+    failed = 0
     for telegram_id in ids:
         try:
             await bot.send_message(telegram_id, text)
             sent += 1
-        except Exception:  # noqa: BLE001 - blocked/bot errors are expected
+        except Exception:  # noqa: BLE001 - blocked / bot errors are expected
             failed += 1
         await asyncio.sleep(0.05)
-    await message.answer(f"📣 ارسال انجام شد.\nموفق: {sent}\nناموفق: {failed}")
+
+    await callback.message.answer(f"📣 ارسال انجام شد.\nموفق: {sent}\nناموفق: {failed}")
 
 
 def _bot():

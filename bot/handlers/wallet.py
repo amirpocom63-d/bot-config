@@ -27,13 +27,30 @@ async def cb_wallet(callback: CallbackQuery, db_user: User, session: AsyncSessio
     await answer(callback)
     await state.clear()
     balance = await wallet_service.balance(session, db_user.id)
+    has_unpaid = await _has_unpaid_order(session, db_user.id)
     await callback.message.edit_text(
         "💰 <b>کیف پول</b>\n\n"
         f"موجودی فعلی: <b>{format_toman(balance)} تومان</b>\n\n"
         "برای افزایش موجودی، درخواست ثبت کنید و رسید واریز را برای ادمین ارسال کنید. "
         "مبلغ پس از تأیید ادمین به موجودی شما اضافه می‌شود.",
-        reply_markup=wallet_keyboard(),
+        reply_markup=wallet_keyboard(has_unpaid=has_unpaid),
     )
+
+
+async def _has_unpaid_order(session: AsyncSession, user_id: int) -> bool:
+    from sqlalchemy import select
+
+    from database.models import Order, OrderStatus
+
+    result = await session.execute(
+        select(Order.id)
+        .where(
+            Order.user_id == user_id,
+            Order.status.in_((OrderStatus.PENDING, OrderStatus.AWAITING_PAYMENT)),
+        )
+        .limit(1)
+    )
+    return result.scalar_one_or_none() is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -118,7 +135,7 @@ async def on_topup_receipt(message: Message, state: FSMContext, session: AsyncSe
     await message.answer(
         f"✅ درخواست شارژ ثبت شد.\nمبلغ: <b>{format_toman(amount)} تومان</b>\n"
         f"شناسه: <code>{request.id}</code>\n\nپس از تأیید ادمین موجودی اضافه می‌شود.",
-        reply_markup=wallet_keyboard(),
+        reply_markup=wallet_keyboard(has_unpaid=await _has_unpaid_order(session, db_user.id)),
     )
 
     from bot.handlers.payment import _notify_admins

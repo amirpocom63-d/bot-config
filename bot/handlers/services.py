@@ -37,8 +37,9 @@ def _panel_origin(service: Service) -> tuple[str | None, bool]:
 # lists
 # --------------------------------------------------------------------------- #
 @router.callback_query(F.data == "m:services")
-async def cb_services(callback: CallbackQuery, db_user: User, session: AsyncSession):
+async def cb_services(callback: CallbackQuery, state: FSMContext, db_user: User, session: AsyncSession):
     await answer(callback)
+    await state.clear()
     services = await subscription_service.list_services(session, db_user.id)
     if not services:
         await callback.message.edit_text(
@@ -53,8 +54,9 @@ async def cb_services(callback: CallbackQuery, db_user: User, session: AsyncSess
 
 
 @router.callback_query(F.data == "m:usage")
-async def cb_usage_list(callback: CallbackQuery, db_user: User, session: AsyncSession):
+async def cb_usage_list(callback: CallbackQuery, state: FSMContext, db_user: User, session: AsyncSession):
     await answer(callback)
+    await state.clear()
     services = await subscription_service.list_services(session, db_user.id, include_inactive=False)
     if not services:
         await callback.message.edit_text("📊 <b>وضعیت مصرف</b>\n\nسرویس فعالی ندارید.", reply_markup=_back_to_menu())

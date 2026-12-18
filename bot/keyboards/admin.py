@@ -17,6 +17,7 @@ def admin_menu_keyboard() -> InlineKeyboardMarkup:
     builder.button(text="📦 سفارش‌ها", callback_data="adm:orders", style="primary")
     builder.button(text="🧾 رسیدهای در انتظار", callback_data="adm:receipts", style="success")
     builder.button(text="🔍 جست‌جوی کاربر", callback_data="adm:find", style="primary")
+    builder.button(text="👥 کاربران", callback_data="adm:users", style="primary")
     builder.button(text="💸 درخواست‌های شارژ", callback_data="adm:topups", style="success")
     builder.button(text="🎫 تیکت‌ها", callback_data="adm:tickets", style="primary")
     builder.button(text="🏷 تعرفه‌ها", callback_data="adm:pricing", style="primary")
