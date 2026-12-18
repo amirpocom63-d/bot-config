@@ -331,3 +331,73 @@ async def test_rejected_receipt_also_notifies_the_user(
     _chat_id, text, keyboard = user_messages[-1]
     assert "رد شد" in text, text
     assert keyboard is not None, "the customer got no way to send a new receipt"
+
+
+class _FakePanelConfig:
+    base_url = "https://panel.example.test"
+    verify_ssl = True
+
+
+class _FakePanelClient:
+    config = _FakePanelConfig()
+    service_type = "tunnel"
+    configured = True
+
+
+class _FakePanels:
+    def client(self, service_type):  # noqa: ANN001
+        return _FakePanelClient()
+
+
+async def test_delivered_link_carries_the_panel_domain(db, session, user, monkeypatch) -> None:
+    """Regression: approval delivered a bare ``/sub/<token>/`` path.
+
+    A relative subscription link is useless in a VPN client, so the delivery
+    path must prepend the panel's domain before handing it to the customer.
+    """
+    from bot import context as app_context
+    from bot.handlers import admin as admin_module
+    from bot.handlers import payment as payment_module
+    from database.models import OrderStatus, Service, ServiceStatus
+    from payments.payment_manager import PaymentManager
+    from services import purchase_service
+    from utils.security import encrypt
+
+    order, _quote = await purchase_service.start_order(
+        session, user_id=user.id, service_type="tunnel", volume_gb=5, duration_days=30
+    )
+    await PaymentManager().create_payment(session, order)
+
+    service = Service(
+        user_id=user.id,
+        order_id=order.id,
+        panel="tunnel",
+        panel_username="tester",
+        initial_volume_bytes=5 * 1024**3,
+        status=ServiceStatus.ACTIVE,
+        subscription_url_enc=encrypt("/sub/abc123token/"),
+    )
+    session.add(service)
+    await session.flush()
+    order.service_id = service.id
+    order.status = OrderStatus.COMPLETED
+    await session.commit()
+
+    fake_bot = _FakeBot()
+    monkeypatch.setattr(
+        app_context,
+        "_state",
+        app_context.AppState(
+            panels=_FakePanels(), payments=PaymentManager(), bot_username="test"
+        ),
+        raising=False,
+    )
+    monkeypatch.setitem(payment_module._bot_ref, "bot", fake_bot)
+
+    await admin_module._deliver_result_to_user(session, order, None)
+
+    user_messages = [entry for entry in fake_bot.sent if entry[0] == BUYER_ID]
+    assert user_messages, "the customer received nothing after delivery"
+    _chat_id, text, keyboard = user_messages[-1]
+    assert "https://panel.example.test/sub/abc123token/" in text, text
+    assert keyboard is not None, "the delivery buttons were missing"

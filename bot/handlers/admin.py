@@ -326,7 +326,7 @@ async def _deliver_result_to_user(
     """Send the approval outcome (and the subscription) to the customer."""
     from bot.handlers.payment import notify_user
     from bot.keyboards.account import service_detail_keyboard
-    from services.subscription_service import subscription_url
+    from services.subscription_service import full_subscription_url
 
     user = await session.get(User, order.user_id)
     if user is None:
@@ -371,7 +371,13 @@ async def _deliver_result_to_user(
     )
     keyboard = None
     if service is not None:
-        url = subscription_url(service)
+        # The panel returns a relative ``/sub/...`` path; prepend the panel
+        # domain or the delivered link cannot be opened in a VPN client.
+        try:
+            panels = getattr(_app(), "panels", None)
+        except Exception:  # noqa: BLE001 - app state may not be up in tests
+            panels = None
+        url = full_subscription_url(service, panels)
         if url:
             text += f"\n\n🔗 لینک اشتراک:\n<code>{esc(url)}</code>"
         else:

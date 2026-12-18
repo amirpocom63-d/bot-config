@@ -42,6 +42,23 @@ async def get_service(session: AsyncSession, user_id: int, service_id: int) -> S
     return result.scalar_one_or_none()
 
 
+def full_subscription_url(service: Service, panels=None) -> str | None:
+    """Subscription link that always carries the panel's domain.
+
+    Delivery code used to call :func:`subscription_url` without a base URL,
+    which produced a bare ``/sub/<token>/`` that cannot be opened in a VPN
+    client. This wrapper resolves the panel origin first and falls back to
+    the plain URL when the panel manager is unavailable.
+    """
+    base: str | None = None
+    if panels is not None:
+        try:
+            base, _verify = panel_origin(panels, service)
+        except Exception:  # noqa: BLE001 - never break delivery on this
+            base = None
+    return subscription_url(service, base)
+
+
 def subscription_url(service: Service, base_url: str | None = None) -> str | None:
     """Decrypt the stored subscription link (never logged).
 

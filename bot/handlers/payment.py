@@ -434,11 +434,12 @@ async def _provision_and_show(
         )
         return
 
-    from services.subscription_service import subscription_url
+    from services.subscription_service import full_subscription_url
 
+    # Prepend the panel domain: a bare ``/sub/...`` is useless in a client.
     url = None
     if result.service is not None:
-        url = subscription_url(result.service)
+        url = full_subscription_url(result.service, getattr(app, "panels", None))
 
     text = (
         "✅ <b>سرویس شما ساخته شد</b>\n\n"
