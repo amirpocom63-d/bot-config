@@ -523,7 +523,7 @@ class _FakeAsyncClient:
     async def __aexit__(self, *exc):  # noqa: ANN001
         return False
 
-    async def get(self, url):  # noqa: ANN001
+    async def get(self, url, headers=None, **kwargs):  # noqa: ANN001, ANN002
         assert self.response is not None, "no canned response configured"
         return self.response
 
@@ -555,6 +555,72 @@ async def test_fetch_raw_configs_unwraps_json(monkeypatch) -> None:
         "https://panel.example.test", "tok", verify=False
     )
     assert text == "vless://json"
+
+
+async def test_raw_configs_never_deliver_a_json_blob(monkeypatch) -> None:
+    """Regression: the delivered .txt was JSON and no client could import it."""
+    import json as jsonlib
+
+    from services import subscription_service
+
+    # Deeply nested envelope with objects instead of plain strings - the
+    # shape that used to leak straight into the delivered file.
+    _FakeAsyncClient.response = _FakeRawResponse(
+        jsonlib.dumps(
+            {
+                "success": True,
+                "data": {
+                    "configs": [
+                        {"type": "vless", "url": "vless://first-token@h:443?encryption=none#n"},
+                        {"type": "vmess", "url": "vmess://c2Vjb25k#n"},
+                    ]
+                },
+            }
+        ),
+        content_type="application/json",
+    )
+    monkeypatch.setattr(subscription_service.httpx, "AsyncClient", _FakeAsyncClient)
+
+    text = await subscription_service.fetch_raw_configs(
+        "https://panel.example.test", "tok", verify=False
+    )
+    assert text is not None, "the configs were dropped entirely"
+    lines = text.splitlines()
+    assert lines[0].startswith("vless://"), lines
+    assert lines[1].startswith("vmess://"), lines
+    assert "{" not in text and '"' not in text, text
+
+
+async def test_raw_configs_decode_a_base64_body(monkeypatch) -> None:
+    import base64
+
+    from services import subscription_service
+
+    payload = base64.b64encode(b"vless://one\nvless://two").decode()
+    _FakeAsyncClient.response = _FakeRawResponse(payload, content_type="text/plain")
+    monkeypatch.setattr(subscription_service.httpx, "AsyncClient", _FakeAsyncClient)
+
+    text = await subscription_service.fetch_raw_configs(
+        "https://panel.example.test", "tok", verify=False
+    )
+    assert text == "vless://one\nvless://two"
+
+
+async def test_raw_configs_rejects_non_config_payloads(monkeypatch) -> None:
+    """An error/HTML answer must yield None, never a broken file."""
+    from services import subscription_service
+
+    _FakeAsyncClient.response = _FakeRawResponse(
+        "<html><body>panel</body></html>", content_type="text/html"
+    )
+    monkeypatch.setattr(subscription_service.httpx, "AsyncClient", _FakeAsyncClient)
+
+    assert (
+        await subscription_service.fetch_raw_configs(
+            "https://panel.example.test", "tok", verify=False
+        )
+        is None
+    )
 
 
 async def test_fetch_raw_configs_without_a_panel_returns_none() -> None:

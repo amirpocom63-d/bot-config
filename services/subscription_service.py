@@ -100,6 +100,15 @@ def panel_origin(panels: PanelManager | None, service: Service) -> tuple[str | N
     return (config.base_url or None), bool(getattr(config, "verify_ssl", True))
 
 
+# Schemes a VPN client can import. Used to discard everything else a panel
+# may wrap the configs in (JSON envelopes, HTML, logs, ...).
+_CONFIG_SCHEME_RE = re.compile(
+    r"^(?:vless|vmess|trojan|ss|ssr|ssa|tuic|hysteria2?|hy2|wg|wireguard|ssh|"
+    r"juicity|anytls|naive|snell|shadowsocks)://",
+    re.IGNORECASE,
+)
+
+
 async def fetch_raw_configs(
     base_url: str | None,
     token: str | None,
@@ -109,47 +118,128 @@ async def fetch_raw_configs(
 ) -> str | None:
     """Download the raw config lines (``vless://...``) for a subscription.
 
-    ``GET /sub/<token>/raw`` is unauthenticated on PasarGuard panels, which is
-    exactly how the panel's own subscription endpoint works. Returns ``None``
-    on any failure so the caller can fall back to the subscription URL.
+    Panels disagree about what ``/raw`` answers: plain text, a JSON envelope
+    or base64. Whatever comes back, only lines that are importable config URIs
+    are kept, so the delivered ``.txt`` is never a blob of JSON that a client
+    rejects. When ``/raw`` yields nothing usable the subscription endpoint
+    itself (``/sub/<token>/``) is tried, and ``None`` is returned only when
+    neither produced a single config line.
     """
     if not base_url or not token:
         return None
-    url = f"{base_url.rstrip('/')}/sub/{token}/raw"
+
+    root = base_url.rstrip("/")
+    for path in (f"/sub/{token}/raw", f"/sub/{token}/", f"/sub/{token}"):
+        body = await _download_text(f"{root}{path}", verify=verify, timeout=timeout)
+        if not body:
+            continue
+        configs = extract_config_lines(body)
+        if configs:
+            return configs
+    return None
+
+
+async def _download_text(url: str, *, verify: bool, timeout: float) -> str | None:
+    """GET ``url`` and return its body, or ``None`` on any failure."""
     try:
         async with httpx.AsyncClient(verify=verify, timeout=timeout, follow_redirects=True) as client:
-            response = await client.get(url)
+            response = await client.get(url, headers={"Accept": "text/plain, */*;q=0.5"})
             response.raise_for_status()
     except Exception as exc:  # noqa: BLE001 - display path must never raise
         log.warning("raw config download failed (%s)", type(exc).__name__)
         return None
 
     content_type = (response.headers.get("content-type") or "").lower()
-    text = response.text or ""
-    if "json" in content_type or text.lstrip().startswith(("{", "[")):
-        text = _unwrap_json_configs(text)
-    text = text.strip()
-    return text or None
+    if "html" in content_type:
+        # A SPA index page instead of the configs: not usable.
+        return None
+    return response.text or ""
 
 
-def _unwrap_json_configs(raw: str) -> str:
-    """Some panels answer ``/raw`` with JSON instead of plain text."""
+def extract_config_lines(body: str) -> str:
+    """Reduce any panel response to importable ``scheme://`` lines.
+
+    Handles plain text, JSON envelopes (any nesting) and base64 payloads.
+    Returns an empty string when nothing importable is found.
+    """
+    lines: list[str] = []
+    seen: set[str] = set()
+
+    def add(candidate: str) -> None:
+        for line in candidate.splitlines():
+            line = line.strip().strip('"').strip("'").strip(",")
+            if not line or line in seen:
+                continue
+            if _CONFIG_SCHEME_RE.match(line):
+                seen.add(line)
+                lines.append(line)
+
+    def walk(node, depth: int = 0) -> None:  # noqa: ANN001
+        if depth > 6:
+            return
+        if isinstance(node, str):
+            text = node.strip()
+            if not text:
+                return
+            if text.lstrip().startswith(("{", "[")):
+                # Nested JSON document ({"data": {"configs": ...}}).
+                parsed = _try_json(text)
+                if parsed is not None:
+                    walk(parsed, depth + 1)
+                    return
+            if "://" in text:
+                add(text)
+            else:
+                decoded = _try_base64(text)
+                if decoded and "://" in decoded:
+                    add(decoded)
+        elif isinstance(node, dict):
+            for value in node.values():
+                walk(value, depth + 1)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                walk(value, depth + 1)
+
+    if not body.strip():
+        return ""
+    if _CONFIG_SCHEME_RE.match(body.strip()):
+        # Already plain config text - keep it exactly as delivered.
+        add(body)
+        return "\n".join(lines)
+
+    parsed = _try_json(body)
+    if parsed is not None:
+        walk(parsed)
+    if not lines:
+        decoded = _try_base64(body)
+        if decoded:
+            walk(decoded)
+    if not lines:
+        add(body)
+    return "\n".join(lines)
+
+
+def _try_json(raw: str):
     try:
-        payload = json.loads(raw)
+        return json.loads(raw)
     except (TypeError, ValueError):
-        return raw
-    if isinstance(payload, str):
-        return payload
-    if isinstance(payload, dict):
-        for key in ("content", "raw", "configs", "config", "data", "result"):
-            value = payload.get(key)
-            if isinstance(value, str):
-                return value
-            if isinstance(value, list):
-                return "\n".join(str(item) for item in value)
-    if isinstance(payload, list):
-        return "\n".join(str(item) for item in payload)
-    return raw
+        return None
+
+
+def _try_base64(raw: str) -> str | None:
+    import base64
+
+    compact = "".join(raw.split())
+    if len(compact) < 16 or len(compact) % 4 not in (0, 2, 3):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9+/=_-]+", compact):
+        return None
+    try:
+        padded = compact + "=" * (-len(compact) % 4)
+        decoded = base64.urlsafe_b64decode(padded).decode("utf-8", "ignore")
+    except Exception:  # noqa: BLE001 - not base64 after all
+        return None
+    return decoded if "://" in decoded else None
 
 
 async def sync_usage(
