@@ -1,17 +1,19 @@
-"""Wallet: balance, top-up requests and transaction history."""
+"""Wallet: balance, top-up requests, Stars, gift codes and transaction history."""
 
 from __future__ import annotations
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.handlers.common import answer
-from bot.keyboards.account import history_keyboard, wallet_keyboard
+from bot.keyboards.account import gift_keyboard, history_keyboard, stars_keyboard, wallet_keyboard
 from bot.states.payment import PaymentStates
 from database import settings_repo
-from database.models import User
+from database.models import TransactionKind, User
+from database.repositories import gift_repository, wallet_repository
+from database.repositories.wallet_repository import DuplicateTransaction
 from services import wallet_service
 from services.wallet_service import WalletError
 from utils.helpers import esc, human_datetime
@@ -156,6 +158,137 @@ async def on_topup_receipt_text(message: Message):
 
 
 # --------------------------------------------------------------------------- #
+# Telegram Stars (XTR) top-up
+# --------------------------------------------------------------------------- #
+@router.callback_query(F.data == "wal:stars")
+async def cb_stars(callback: CallbackQuery, session: AsyncSession, state: FSMContext):
+    await answer(callback)
+    await state.clear()
+    rate = await settings_repo.get_stars_rate(session)
+    await callback.message.edit_text(
+        "⭐️ <b>شارژ با استارز تلگرام</b>\n\n"
+        f"نرخ هر استار: <b>{format_toman(rate)} تومان</b>\n\n"
+        "مبلغ موردنظر را انتخاب کنید؛ پرداخت مستقیماً با استارز تلگرام انجام می‌شود.",
+        reply_markup=stars_keyboard(rate),
+    )
+
+
+@router.callback_query(F.data.startswith("stars:buy:"))
+async def cb_stars_buy(callback: CallbackQuery, bot: Bot, session: AsyncSession):
+    try:
+        stars = int(callback.data.split(":")[2])
+    except (IndexError, ValueError):
+        await callback.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    if stars <= 0:
+        await callback.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+
+    rate = await settings_repo.get_stars_rate(session)
+    toman = stars * rate
+    await answer(callback)
+    await bot.send_invoice(
+        chat_id=callback.from_user.id,
+        title="شارژ کیف پول",
+        description=f"شارژ کیف پول به مبلغ {format_toman(toman)} تومان",
+        payload=f"stars_wallet:{toman}",
+        currency="XTR",
+        prices=[LabeledPrice(label="شارژ کیف پول", amount=stars)],
+    )
+
+
+@router.pre_checkout_query()
+async def on_pre_checkout(query: PreCheckoutQuery):
+    # Every invoice this bot issues is generated locally, so it is always valid.
+    await query.answer(ok=True)
+
+
+@router.message(F.successful_payment)
+async def on_successful_payment(message: Message, session: AsyncSession, db_user: User):
+    payment = message.successful_payment
+    payload = payment.invoice_payload or ""
+    if not payload.startswith("stars_wallet:"):
+        return
+    try:
+        toman = int(payload.split(":", 1)[1])
+    except ValueError:
+        toman = 0
+    if toman <= 0:
+        await message.answer("❌ مبلغ پرداخت نامعتبر است؛ لطفاً دوباره تلاش کنید.")
+        return
+
+    try:
+        await wallet_repository.credit(
+            session,
+            user_id=db_user.id,
+            amount_toman=toman,
+            kind=TransactionKind.TOPUP,
+            note=f"شارژ با استارز (⭐️ {payment.total_amount})",
+            # Unique per Telegram charge: a replay can never double-credit.
+            reference=f"xtr:{payment.telegram_payment_charge_id}",
+        )
+    except DuplicateTransaction:
+        pass  # already credited by an earlier delivery of this update
+
+    balance = await wallet_service.balance(session, db_user.id)
+    await message.answer(
+        f"✅ پرداخت با استارز انجام شد.\n"
+        f"مبلغ: <b>{format_toman(toman)} تومان</b>\n"
+        f"موجودی جدید: <b>{format_toman(balance)} تومان</b>",
+        reply_markup=wallet_keyboard(),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# gift codes (🎁 کد هدیه)
+# --------------------------------------------------------------------------- #
+@router.callback_query(F.data == "wal:gift")
+async def cb_gift(callback: CallbackQuery, state: FSMContext):
+    await answer(callback)
+    await state.set_state(PaymentStates.awaiting_gift_code)
+    await callback.message.answer(
+        "🎁 کد هدیه را بفرستید:",
+        reply_markup=gift_keyboard(),
+    )
+
+
+@router.message(PaymentStates.awaiting_gift_code, F.text)
+async def on_gift_code(
+    message: Message, state: FSMContext, session: AsyncSession, db_user: User
+):
+    code = (message.text or "").strip()
+    await state.clear()
+    if not code or code.startswith("/"):
+        await message.answer("❌ کد نامعتبر است.")
+        return
+
+    row = await gift_repository.redeem(session, code=code, telegram_id=db_user.telegram_id)
+    if row is None:
+        await message.answer("❌ کد هدیه معتبر نیست یا قبلاً استفاده شده است.")
+        return
+
+    try:
+        await wallet_repository.credit(
+            session,
+            user_id=db_user.id,
+            amount_toman=row.amount_toman,
+            kind=TransactionKind.GIFT,
+            note=f"کد هدیه {row.code}",
+            reference=f"gift:{row.id}",
+        )
+    except DuplicateTransaction:
+        pass  # the ledger already holds this code's credit
+
+    balance = await wallet_service.balance(session, db_user.id)
+    await message.answer(
+        f"🎁 کد هدیه اعمال شد!\n"
+        f"<b>{format_toman(row.amount_toman)} تومان</b> به کیف پول شما اضافه شد.\n"
+        f"موجودی جدید: <b>{format_toman(balance)} تومان</b>",
+        reply_markup=wallet_keyboard(),
+    )
+
+
+# --------------------------------------------------------------------------- #
 # history
 # --------------------------------------------------------------------------- #
 @router.callback_query(F.data == "wal:history")
@@ -204,6 +337,7 @@ _KIND_LABELS = {
     "purchase": "خرید سرویس",
     "refund": "بازپرداخت",
     "admin_adjust": "تنظیم دستی ادمین",
+    "gift": "کد هدیه",
 }
 
 

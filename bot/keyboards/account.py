@@ -45,11 +45,39 @@ def service_detail_keyboard(service_id: int) -> InlineKeyboardMarkup:
 def wallet_keyboard(*, has_unpaid: bool = False) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="➕ افزایش موجودی", callback_data="wal:topup", style="success")
+    builder.button(text="⭐️ شارژ با استارز", callback_data="wal:stars", style="primary")
+    builder.button(text="🎁 کد هدیه", callback_data="wal:gift", style="primary")
     builder.button(text="📜 تاریخچه تراکنش‌ها", callback_data="wal:history", style="primary")
     if has_unpaid:
         # The order survives an aborted flow; give the user a way back to it.
         builder.button(text="🧾 ادامهٔ پرداخت", callback_data="pay:resume", style="success")
     builder.button(text="↩️ بازگشت", callback_data="m:back", style="primary")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+# Telegram Stars packages: the amount of Stars on each button.
+STARS_PACKAGES: tuple[int, ...] = (10, 20, 40, 100)
+
+
+def stars_keyboard(rate: int) -> InlineKeyboardMarkup:
+    """Packages priced from ``rate`` toman per Star."""
+    builder = InlineKeyboardBuilder()
+    for stars in STARS_PACKAGES:
+        toman = stars * rate
+        builder.button(
+            text=f"⭐️ {stars} — {toman:,} تومان",
+            callback_data=f"stars:buy:{stars}",
+            style="success",
+        )
+    builder.button(text="↩️ بازگشت", callback_data="m:wallet", style="primary")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def gift_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="↩️ بازگشت", callback_data="m:wallet", style="primary")
     builder.adjust(1)
     return builder.as_markup()
 
@@ -74,9 +102,12 @@ def confirm_purchase_keyboard() -> InlineKeyboardMarkup:
 
 
 __all__ = [
+    "STARS_PACKAGES",
     "confirm_purchase_keyboard",
+    "gift_keyboard",
     "history_keyboard",
     "service_detail_keyboard",
     "service_list_keyboard",
+    "stars_keyboard",
     "wallet_keyboard",
 ]

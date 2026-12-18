@@ -158,6 +158,17 @@ async def set_force_join_enabled(session: AsyncSession, enabled: bool) -> None:
     await set_raw(session, "force_join_enabled", "1" if enabled else "0")
 
 
+# --------------------------------------------------------------------------- #
+# Telegram Stars (XTR) top-up
+# --------------------------------------------------------------------------- #
+DEFAULT_STARS_RATE = 5000  # toman per 1 Telegram Star
+
+
+async def get_stars_rate(session: AsyncSession) -> int:
+    value = await get_int(session, "stars_rate", DEFAULT_STARS_RATE)
+    return max(1, value)
+
+
 # Settings an admin can edit from the panel, in display order.
 # key -> (label, kind) where kind is "text" or "toggle"
 EDITABLE_SETTINGS: dict[str, tuple[str, str]] = {
@@ -166,6 +177,7 @@ EDITABLE_SETTINGS: dict[str, tuple[str, str]] = {
     "force_join_channel": ("📢 کانال جوین اجباری", "text"),
     "force_join_enabled": ("📢 جوین اجباری (روشن/خاموش)", "toggle"),
     "welcome_text": ("📝 متن خوش‌آمدگویی", "text"),
+    "stars_rate": ("⭐️ نرخ هر استار (تومان)", "text"),
 }
 
 
@@ -173,6 +185,7 @@ __all__ = [
     "DEFAULT_CARD_HOLDER",
     "DEFAULT_CARD_NUMBER",
     "DEFAULT_FORCE_JOIN_CHANNEL",
+    "DEFAULT_STARS_RATE",
     "EDITABLE_SETTINGS",
     "card_lines",
     "get_bool",
@@ -186,6 +199,7 @@ __all__ = [
     "get_price_per_day",
     "get_price_per_gb",
     "get_raw",
+    "get_stars_rate",
     "get_support_chat_id",
     "get_welcome_text",
     "set_force_join_enabled",

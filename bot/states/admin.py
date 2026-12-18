@@ -6,6 +6,7 @@ class AdminStates(StatesGroup):
     broadcast_confirm = State()
     set_price = State()
     discount_create = State()
+    gift_new = State()
     user_search = State()
     reply = State()
     setting_value = State()

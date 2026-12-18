@@ -99,8 +99,9 @@ class TransactionKind:
     PURCHASE = "purchase"
     REFUND = "refund"
     ADMIN_ADJUST = "admin_adjust"
+    GIFT = "gift"
 
-    ALL = (TOPUP, PURCHASE, REFUND, ADMIN_ADJUST)
+    ALL = (TOPUP, PURCHASE, REFUND, ADMIN_ADJUST, GIFT)
 
 
 # --------------------------------------------------------------------------- #
@@ -440,6 +441,26 @@ class DiscountCode(Base):
     per_user_limit: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     used_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class GiftCode(Base):
+    """One-time wallet top-up code (🎁 کد هدیه).
+
+    ``used_by`` is the Telegram ID of whoever redeemed it; a code can be
+    redeemed exactly once and the claim is done with an atomic UPDATE so two
+    simultaneous redemptions can never both win.
+    """
+
+    __tablename__ = "gift_codes"
+    __table_args__ = (UniqueConstraint("code", name="uq_gift_codes_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    amount_toman: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    used_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 

@@ -22,6 +22,7 @@ def admin_menu_keyboard() -> InlineKeyboardMarkup:
     builder.button(text="🎫 تیکت‌ها", callback_data="adm:tickets", style="primary")
     builder.button(text="🏷 تعرفه‌ها", callback_data="adm:pricing", style="primary")
     builder.button(text="🎟 کد تخفیف", callback_data="adm:discount", style="primary")
+    builder.button(text="🎁 کدهای هدیه", callback_data="adm:gifts", style="primary")
     builder.button(text="📡 وضعیت پنل‌ها", callback_data="adm:panels", style="primary")
     builder.button(text="📣 پیام همگانی", callback_data="adm:broadcast", style="primary")
     builder.button(text="⚙️ تنظیمات", callback_data="adm:settings", style="primary")
@@ -142,6 +143,15 @@ def discount_menu_keyboard() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def gifts_keyboard() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="➕ کد جدید", callback_data="adm:gift_add", style="success")
+    builder.button(text="🔄 به‌روزرسانی", callback_data="adm:gifts", style="primary")
+    builder.button(text="↩️ بازگشت", callback_data="adm:menu", style="primary")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def panels_keyboard() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="🔄 بررسی مجدد", callback_data="adm:panels", style="primary")
@@ -183,6 +193,7 @@ __all__ = [
     "admin_menu_keyboard",
     "confirm_keyboard",
     "discount_menu_keyboard",
+    "gifts_keyboard",
     "order_detail_keyboard",
     "orders_keyboard",
     "panels_keyboard",

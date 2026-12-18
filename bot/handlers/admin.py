@@ -32,6 +32,8 @@ from database.models import (
     User,
 )
 from database.repositories import user_repository, wallet_repository
+from database.repositories import gift_repository
+from database.repositories.gift_repository import GiftError
 from panels.health_check import build_reports, format_report
 from services import recovery_service, support_service, wallet_service
 from utils.helpers import esc, human_datetime, human_jalali, service_label
@@ -1105,6 +1107,77 @@ async def cb_discount_list(callback: CallbackQuery, admin: bool, session: AsyncS
             f"استفاده: {code.used_count} · {'فعال' if code.is_active else 'غیرفعال'}"
         )
     await callback.message.edit_text("\n".join(lines), reply_markup=admin_kb.discount_menu_keyboard())
+
+
+# --------------------------------------------------------------------------- #
+# gift codes (🎁 کدهای هدیه)
+# --------------------------------------------------------------------------- #
+@router.callback_query(F.data == "adm:gifts")
+async def cb_gifts(callback: CallbackQuery, admin: bool, session: AsyncSession):
+    if not await _guard(callback, admin):
+        return
+    rows = await gift_repository.list_recent(session, limit=30)
+    if not rows:
+        await callback.message.edit_text(
+            "🎁 کد هدیه‌ای ثبت نشده است.", reply_markup=admin_kb.gifts_keyboard()
+        )
+        return
+    lines = ["🎁 <b>کدهای هدیه</b>", ""]
+    for row in rows:
+        status = (
+            f"استفاده‌شده توسط <code>{row.used_by}</code>"
+            if row.used_by
+            else "استفاده‌نشده"
+        )
+        lines.append(
+            f"• <code>{esc(row.code)}</code> — {format_toman(row.amount_toman)} تومان — {status}"
+        )
+    await callback.message.edit_text("\n".join(lines), reply_markup=admin_kb.gifts_keyboard())
+
+
+@router.callback_query(F.data == "adm:gift_add")
+async def cb_gift_add(callback: CallbackQuery, state: FSMContext, admin: bool):
+    if not await _guard(callback, admin):
+        return
+    await state.set_state(AdminStates.gift_new)
+    await callback.message.answer(
+        "🎁 کد جدید را بفرستید — قالب: «کد مبلغ‌تومان»\n"
+        "مثال: <code>GIFT1 50000</code>"
+    )
+
+
+@router.message(AdminStates.gift_new, F.text)
+async def on_gift_create(message: Message, state: FSMContext, session: AsyncSession, admin: bool):
+    from bot.middlewares.auth import is_admin as _is_admin
+
+    if not admin and not _is_admin(message.from_user.id):
+        return
+
+    parts = (message.text or "").split()
+    if len(parts) != 2:
+        await message.answer("❌ قالب نادرست است. مثال: <code>GIFT1 50000</code>")
+        return
+    raw_amount = parts[1].replace(",", "").replace("٬", "")
+    if not raw_amount.isdigit() or int(raw_amount) <= 0:
+        await message.answer("❌ مبلغ باید عدد بزرگ‌تر از صفر باشد.")
+        return
+    amount = int(raw_amount)
+
+    try:
+        row = await gift_repository.create(
+            session, code=parts[0], amount_toman=amount, created_by=message.from_user.id
+        )
+    except GiftError:
+        await message.answer("❌ این کد قبلاً ثبت شده است.")
+        return
+
+    await _log(session, message.from_user.id, "create_gift", row.code, str(amount))
+    await state.clear()
+    await message.answer(
+        f"✅ کد هدیه <code>{esc(row.code)}</code> ساخته شد "
+        f"({format_toman(amount)} تومان).",
+        reply_markup=admin_kb.gifts_keyboard(),
+    )
 
 
 # --------------------------------------------------------------------------- #

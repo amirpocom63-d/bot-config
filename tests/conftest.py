@@ -25,11 +25,12 @@ if str(ROOT) not in sys.path:
 # only ever succeed once per process - exactly like in ``bot.main``. Tests that
 # drive a real update must therefore share one dispatcher.
 _SHARED_DISPATCHER = None
+_SHARED_THROTTLE = None
 
 
 def build_test_dispatcher():  # noqa: ANN201 - returns aiogram Dispatcher
     """Return the process-wide dispatcher built exactly like production."""
-    global _SHARED_DISPATCHER
+    global _SHARED_DISPATCHER, _SHARED_THROTTLE
     if _SHARED_DISPATCHER is None:
         from aiogram import Dispatcher
 
@@ -37,12 +38,25 @@ def build_test_dispatcher():  # noqa: ANN201 - returns aiogram Dispatcher
         from bot.middlewares.auth import AuthMiddleware
         from bot.middlewares.throttling import ThrottlingMiddleware
 
+        _SHARED_THROTTLE = ThrottlingMiddleware()
         dp = Dispatcher()
-        dp.update.outer_middleware(ThrottlingMiddleware())
+        dp.update.outer_middleware(_SHARED_THROTTLE)
         dp.update.middleware(AuthMiddleware())
         dp.include_router(build_root_router())
         _SHARED_DISPATCHER = dp
     return _SHARED_DISPATCHER
+
+
+def reset_throttle() -> None:
+    """Forget the shared rate-limiter counters.
+
+    Tests replay many updates for the same Telegram ID within milliseconds;
+    without this the 5-messages-per-3-seconds rule would start rejecting them
+    halfway through a run.
+    """
+    if _SHARED_THROTTLE is not None:
+        _SHARED_THROTTLE._hits.clear()
+        _SHARED_THROTTLE._last_warn.clear()
 
 # --------------------------------------------------------------------------- #
 # Deterministic, obviously fake environment
@@ -73,6 +87,14 @@ from sqlalchemy.ext.asyncio import (  # noqa: E402
 )
 
 from database.session import Base  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_throttle():
+    """Every test starts (and ends) with empty rate-limit buckets."""
+    reset_throttle()
+    yield
+    reset_throttle()
 
 
 @pytest.fixture
