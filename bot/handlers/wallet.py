@@ -128,7 +128,9 @@ async def on_topup_receipt(message: Message, state: FSMContext, session: AsyncSe
         file_id = message.photo[-1].file_id
 
     try:
-        request = await wallet_service.create_topup(session, db_user.id, amount, file_id)
+        # The receipt is forwarded to the administrators as media below and
+        # is deliberately NOT stored on the request row.
+        request = await wallet_service.create_topup(session, db_user.id, amount)
     except WalletError as exc:
         await message.answer(f"❌ {exc}")
         return
@@ -140,14 +142,18 @@ async def on_topup_receipt(message: Message, state: FSMContext, session: AsyncSe
         reply_markup=wallet_keyboard(has_unpaid=await _has_unpaid_order(session, db_user.id)),
     )
 
-    from bot.handlers.payment import _notify_admins
+    from bot.handlers.payment import _notify_admins_media
     from bot.keyboards.admin import topup_detail_keyboard
 
-    await _notify_admins(
-        f"💸 <b>درخواست شارژ جدید</b>\n"
-        f"کاربر: <code>{db_user.telegram_id}</code>\n"
-        f"مبلغ: <b>{format_toman(amount)} تومان</b>\n"
-        f"شناسه: <code>{request.id}</code>",
+    await _notify_admins_media(
+        file_id,
+        as_photo=message.photo is not None,
+        caption=(
+            f"💸 <b>درخواست شارژ جدید</b>\n"
+            f"کاربر: <code>{db_user.telegram_id}</code>\n"
+            f"مبلغ: <b>{format_toman(amount)} تومان</b>\n"
+            f"شناسه: <code>{request.id}</code>"
+        ),
         keyboard=topup_detail_keyboard(request.id),
     )
 

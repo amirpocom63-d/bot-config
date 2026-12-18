@@ -49,6 +49,53 @@ async def _notify_admins(text: str, keyboard=None) -> None:
             continue
 
 
+async def _notify_admins_media(
+    file_id: str, *, as_photo: bool, caption: str, keyboard=None
+) -> None:
+    """Deliver the actual receipt image/document to every admin.
+
+    The old code sent a plain text line (``رسید: photo``) and threw the image
+    away, so the administrator never saw what was paid. The image is sent as
+    media with the details as caption and is deliberately **not** stored on
+    the payment row.
+    """
+    from aiogram.exceptions import TelegramAPIError
+
+    bot = _bot_ref.get("bot")
+    if bot is None:
+        return
+    for admin_id in settings.admin_ids:
+        try:
+            if as_photo:
+                await bot.send_photo(
+                    admin_id, file_id, caption=caption, reply_markup=keyboard
+                )
+            else:
+                await bot.send_document(
+                    admin_id, file_id, caption=caption, reply_markup=keyboard
+                )
+        except (TelegramAPIError, AttributeError, TypeError):
+            # A bot object without send_photo (older test doubles) still gets
+            # the text so the admin is never left uninformed.
+            try:
+                await bot.send_message(admin_id, caption, reply_markup=keyboard)
+            except Exception:  # noqa: BLE001 - best effort only
+                continue
+
+
+async def notify_user(telegram_id: int, text: str, keyboard=None) -> None:
+    """Best effort direct message to a user (delivery after approval)."""
+    from aiogram.exceptions import TelegramAPIError
+
+    bot = _bot_ref.get("bot")
+    if bot is None:
+        return
+    try:
+        await bot.send_message(telegram_id, text, reply_markup=keyboard)
+    except TelegramAPIError:
+        return
+
+
 _bot_ref: dict = {}
 
 
@@ -155,15 +202,21 @@ async def on_receipt(message: Message, state: FSMContext, session: AsyncSession,
 
     app = get_state()
     payment = await app.payments.create_payment(session, order)
-    payment.receipt_file_id = file_id
+    # The receipt image is forwarded to the administrators as media and is
+    # deliberately NOT persisted on the payment row.
     await session.commit()
 
-    await _notify_admins(
+    caption = (
         f"🧾 <b>رسید دریافت شد</b>\n"
         f"سفارش: <code>{order.order_uuid}</code> (<code>#{order.id}</code>)\n"
         f"کاربر: <code>{db_user.telegram_id}</code>\n"
         f"مبلغ: <b>{format_toman(order.total_toman)} تومان</b>\n"
-        f"رسید: {media_type}",
+        f"نوع: {media_type}"
+    )
+    await _notify_admins_media(
+        file_id,
+        as_photo=media_type == "photo",
+        caption=caption,
         keyboard=admin_kb.order_detail_keyboard(
             order.id,
             can_approve=order.status

@@ -253,12 +253,72 @@ async def _provision_now(order: Order, callback: CallbackQuery | None = None) ->
 
     async with session_scope() as session:
         fresh = await session.get(Order, order.id)
-        if fresh is None or fresh.status == OrderStatus.COMPLETED:
+        if fresh is None:
             return
-        try:
-            await recovery_service.retry_order(order.id, app.panels, notify_admin=notify, force=True)
-        except Exception:  # noqa: BLE001 - admin sees the final state instead
-            pass
+        if fresh.status != OrderStatus.COMPLETED:
+            try:
+                await recovery_service.retry_order(
+                    order.id, app.panels, notify_admin=notify, force=True
+                )
+            except Exception:  # noqa: BLE001 - admin sees the final state instead
+                pass
+            # ``retry_order`` works in its own session; reload the outcome.
+            await session.refresh(fresh)
+
+        # The customer must never be left hanging: always tell them what
+        # happened and hand over the subscription when it exists.
+        await _deliver_result_to_user(session, fresh)
+
+
+async def _deliver_result_to_user(session: AsyncSession, order: Order) -> None:
+    """Send the approval outcome (and the subscription) to the customer."""
+    from bot.handlers.payment import notify_user
+    from bot.keyboards.account import service_detail_keyboard
+    from services.subscription_service import subscription_url
+
+    user = await session.get(User, order.user_id)
+    if user is None:
+        return
+
+    service = None
+    if order.service_id:
+        service = await session.get(Service, order.service_id)
+
+    if order.status != OrderStatus.COMPLETED:
+        await notify_user(
+            user.telegram_id,
+            f"✅ پرداخت سفارش <code>{order.order_uuid}</code> تأیید شد.\n"
+            f"مبلغ: <b>{format_toman(order.total_toman)} تومان</b>\n\n"
+            "⚠️ ساخت سرویس با مشکل مواجه شد؛ در حال بررسی هستیم و به‌زودی "
+            "سرویس برای شما ارسال می‌شود. اگر عجله دارید به پشتیبانی پیام دهید.",
+        )
+        return
+
+    if order.is_renewal:
+        await notify_user(
+            user.telegram_id,
+            f"✅ <b>سفارش شما تأیید و سرویس تمدید شد</b>\n\n"
+            f"شناسه سفارش: <code>{order.order_uuid}</code>\n"
+            f"حجم اضافه‌شده: <b>{order.volume_gb} GB</b>\n"
+            f"مدت اضافه‌شده: <b>{order.renew_days} روز</b>",
+            keyboard=service_detail_keyboard(order.service_id or 0) if order.service_id else None,
+        )
+        return
+
+    text = (
+        "✅ <b>پرداخت تأیید شد و سرویس شما ساخته شد</b>\n\n"
+        f"نوع: <b>{SERVICE_LABELS.get(order.service_type, order.service_type)}</b>\n"
+        f"حجم: <b>{order.volume_gb} GB</b>\n"
+        f"مدت: <b>{order.duration_days} روز</b>\n"
+        f"شناسه سفارش: <code>{order.order_uuid}</code>"
+    )
+    keyboard = None
+    if service is not None:
+        url = subscription_url(service)
+        if url:
+            text += f"\n\n🔗 لینک اشتراک:\n<code>{esc(url)}</code>"
+        keyboard = service_detail_keyboard(service.id)
+    await notify_user(user.telegram_id, text, keyboard=keyboard)
 
 
 def _app():
@@ -291,6 +351,22 @@ async def cb_reject(callback: CallbackQuery, admin: bool, session: AsyncSession)
         return
 
     await _log(session, callback.from_user.id, "reject_payment", str(order.id), "رد رسید")
+
+    # The customer must never be left without an answer: tell them the receipt
+    # was rejected and give them a button to send a new one.
+    from bot.handlers.payment import notify_user
+    from bot.keyboards import shop as shop_kb
+
+    buyer = await _tg_of(session, order.user_id)
+    if buyer is not None:
+        await notify_user(
+            buyer,
+            f"❌ رسید سفارش <code>{order.order_uuid}</code> توسط ادمین رد شد.\n"
+            f"مبلغ: <b>{format_toman(order.total_toman)} تومان</b>\n\n"
+            "در صورت اشتباه بودن، رسید جدید ارسال کنید یا دوباره واریز کنید.",
+            keyboard=shop_kb.receipt_keyboard(order.order_uuid),
+        )
+
     await callback.message.edit_text(
         f"❌ رسید سفارش #{order.id} رد شد.",
         reply_markup=admin_kb.admin_menu_keyboard(),
