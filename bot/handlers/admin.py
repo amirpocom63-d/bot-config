@@ -904,16 +904,107 @@ async def cmd_panels(message: Message):
 async def cb_settings(callback: CallbackQuery, admin: bool, session: AsyncSession):
     if not await _guard(callback, admin):
         return
-    welcome = await settings_repo.get_raw(session, "welcome_text")
-    support_chat = await settings_repo.get_support_chat_id(session)
     await callback.message.edit_text(
         "⚙️ <b>تنظیمات</b>\n\n"
-        f"متن خوش‌آمدگویی: {'(پیش‌فرض)' if not welcome else 'شخصی‌سازی‌شده'}\n"
-        f"چت پشتیبانی: {support_chat or 'اولین ادمین'}\n"
+        "روی هر مورد بزنید تا مقدار آن را تغییر دهید.\n"
         f"پرداخت: {settings.payment_provider}\n\n"
-        "برای تغییر متن خوش‌آمدگویی دستور زیر را در چت خصوصی بزنید:\n"
-        "<code>/setwelcome متن جدید</code>",
-        reply_markup=admin_kb.admin_menu_keyboard(),
+        "متن خوش‌آمدگویی را می‌توانید با <code>/setwelcome متن جدید</code> هم تغییر دهید.",
+        reply_markup=await _settings_keyboard(session),
+    )
+
+
+async def _settings_entries(session: AsyncSession) -> list[tuple[str, str, str, str]]:
+    entries: list[tuple[str, str, str, str]] = []
+    for key, (label, kind) in settings_repo.EDITABLE_SETTINGS.items():
+        if kind == "toggle":
+            default = key == "force_join_enabled"
+            value = "1" if await settings_repo.get_bool(session, key, default) else "0"
+        else:
+            value = await settings_repo.get_raw(session, key) or ""
+        entries.append((key, label, value, kind))
+    return entries
+
+
+async def _settings_keyboard(session: AsyncSession):
+    return admin_kb.settings_keyboard(await _settings_entries(session))
+
+
+@router.callback_query(F.data.startswith("adm:set:"))
+async def cb_set_setting(
+    callback: CallbackQuery, admin: bool, session: AsyncSession, state: FSMContext
+):
+    if not await _guard(callback, admin):
+        return
+    key = callback.data.split(":", 2)[2]
+    entry = settings_repo.EDITABLE_SETTINGS.get(key)
+    if entry is None:
+        await callback.answer("این تنظیم قابل ویرایش نیست.", show_alert=True)
+        return
+    label, kind = entry
+
+    if kind == "toggle":
+        default = key == "force_join_enabled"
+        current = await settings_repo.get_bool(session, key, default)
+        await settings_repo.set_raw(session, key, "0" if current else "1")
+        if key == "force_join_enabled":
+            from bot.middlewares.force_join import clear_cache
+
+            clear_cache()
+        await _log(
+            session,
+            callback.from_user.id,
+            "set_setting",
+            target=key,
+            details="off" if current else "on",
+        )
+        await session.commit()
+        await callback.message.edit_text(
+            "⚙️ <b>تنظیمات</b>\n\nروی هر مورد بزنید تا مقدار آن را تغییر دهید.",
+            reply_markup=await _settings_keyboard(session),
+        )
+        return
+
+    await state.set_state(AdminStates.setting_value)
+    await state.update_data(setting_key=key)
+    current = await settings_repo.get_raw(session, key)
+    await callback.message.answer(
+        f"⚙️ <b>{label}</b>\n\n"
+        f"مقدار فعلی: <code>{esc(current or '(پیش‌فرض)')}</code>\n\n"
+        "مقدار جدید را بفرستید:"
+    )
+
+
+@router.message(AdminStates.setting_value, F.text)
+async def on_setting_value(message: Message, state: FSMContext, session: AsyncSession):
+    from bot.middlewares.auth import is_admin as _is_admin
+
+    if not _is_admin(message.from_user.id):
+        return
+
+    data = await state.get_data()
+    await state.clear()
+    key = data.get("setting_key", "")
+    entry = settings_repo.EDITABLE_SETTINGS.get(key)
+    if entry is None:
+        await message.answer("❌ تنظیم نامعتبر است.")
+        return
+
+    value = (message.text or "").strip()
+    if not value:
+        await message.answer("❌ مقدار خالی است.")
+        return
+
+    await settings_repo.set_raw(session, key, value)
+    if key == "force_join_channel":
+        from bot.middlewares.force_join import clear_cache
+
+        clear_cache()
+    await _log(session, message.from_user.id, "set_setting", target=key, details=value[:200])
+    await session.commit()
+
+    await message.answer(
+        "✅ ذخیره شد.",
+        reply_markup=await _settings_keyboard(session),
     )
 
 

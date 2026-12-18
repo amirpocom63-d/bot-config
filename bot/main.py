@@ -344,6 +344,40 @@ async def on_startup(bot, panels) -> str:
 # Application
 # ---------------------------------------------------------------------------
 
+async def _probe_force_join(bot) -> None:  # noqa: ANN001 - aiogram Bot
+    """Log whether جوین اجباری can actually be enforced for the channel.
+
+    ``get_chat_member`` only works when the bot is an administrator of the
+    channel; if it is not, the check fails open and every user gets in. That is
+    logged loudly here so the operator finds out at boot instead of wondering
+    why the gate does nothing.
+    """
+    try:
+        from bot.middlewares.force_join import can_verify
+        from database import settings_repo
+        from database.session import session_scope
+
+        async with session_scope() as session:
+            enabled = await settings_repo.get_force_join_enabled(session)
+            channel = await settings_repo.get_force_join_channel(session)
+
+        channel = (channel or "").strip()
+        if not enabled or not channel:
+            log.info("Forced join: disabled")
+            return
+
+        if await can_verify(bot, channel):
+            log.info("Forced join: enabled channel=%s verified=True", channel)
+        else:
+            log.warning(
+                "Forced join: enabled channel=%s verified=False - users are NOT blocked. "
+                "Add the bot as an administrator of that channel.",
+                channel,
+            )
+    except Exception:
+        log.exception("Forced join startup check failed")
+
+
 async def run() -> None:
     validate_settings()
     setup_logging(settings.log_level)
@@ -375,10 +409,15 @@ async def run() -> None:
     # -----------------------------------------------------------------------
 
     from bot.middlewares.auth import AuthMiddleware
+    from bot.middlewares.force_join import ForceJoinMiddleware
     from bot.middlewares.throttling import ThrottlingMiddleware
 
     dp.update.outer_middleware(ThrottlingMiddleware())
     dp.update.middleware(AuthMiddleware())
+    # Registered after AuthMiddleware so ``data["session"]`` already exists and
+    # blocked users are filtered first. Order matters: aiogram runs the first
+    # registered inner middleware outermost.
+    dp.update.middleware(ForceJoinMiddleware())
 
     # -----------------------------------------------------------------------
     # Routers
@@ -438,6 +477,13 @@ async def run() -> None:
             "Bot identity verified: @%s",
             username,
         )
+
+        # -------------------------------------------------------------------
+        # Forced join (جوین اجباری) - verify the bot can actually see the
+        # channel, otherwise the check silently lets everybody through.
+        # -------------------------------------------------------------------
+
+        await _probe_force_join(bot)
 
         # -------------------------------------------------------------------
         # Recovery worker

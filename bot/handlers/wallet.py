@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot.handlers.common import answer
 from bot.keyboards.account import history_keyboard, wallet_keyboard
 from bot.states.payment import PaymentStates
+from database import settings_repo
 from database.models import User
 from services import wallet_service
 from services.wallet_service import WalletError
@@ -49,7 +50,7 @@ async def cb_topup(callback: CallbackQuery, state: FSMContext):
 
 
 @router.message(PaymentStates.awaiting_topup_amount, F.text)
-async def on_topup_amount(message: Message, state: FSMContext):
+async def on_topup_amount(message: Message, state: FSMContext, session: AsyncSession):
     raw = (message.text or "").strip().replace(",", "").replace("٬", "")
     if not raw.isdigit():
         await message.answer("❌ فقط عدد وارد کنید.")
@@ -71,11 +72,13 @@ async def on_topup_amount(message: Message, state: FSMContext):
     builder.button(text="📤 ارسال رسید", callback_data="wal:send_receipt")
     builder.button(text="↩️ انصراف", callback_data="m:wallet")
     builder.adjust(1)
+    card_block = "\n".join(await settings_repo.card_lines(session))
     await message.answer(
         f"🧾 <b>مبلغ درخواستی: {format_toman(amount)} تومان</b>\n\n"
-        "۱. مبلغ را واریز کنید.\n"
-        "۲. روی «ارسال رسید» بزنید و عکس یا فایل رسید را بفرستید.\n"
-        "۳. پس از تأیید ادمین، موجودی اضافه می‌شود.",
+        "دقیقاً همین مبلغ را به کارت زیر واریز کنید:\n"
+        f"{card_block}\n\n"
+        "۱. روی «ارسال رسید» بزنید و عکس یا فایل رسید را بفرستید.\n"
+        "۲. پس از تأیید ادمین، موجودی اضافه می‌شود.",
         reply_markup=builder.as_markup(),
     )
 

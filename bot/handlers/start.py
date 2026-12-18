@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from bot.context import get_state
 from bot.handlers.common import active_service_count, answer, completed_spending, money
 from bot.keyboards.main import back_button, main_menu
+from database import settings_repo
 from database.models import User
 from database.repositories import wallet_repository
 from utils.helpers import esc
@@ -81,6 +82,38 @@ async def cb_back(callback: CallbackQuery, db_user: User, session: AsyncSession)
     )
 
 
+@router.callback_query(F.data == "join:check")
+async def cb_join_check(callback: CallbackQuery, bot: Bot, db_user: User, session: AsyncSession):
+    """جوین اجباری: re-check membership and either unlock or re-prompt."""
+    from bot.middlewares import force_join as force_join_mw
+
+    enabled = await settings_repo.get_force_join_enabled(session)
+    channel = await settings_repo.get_force_join_channel(session)
+    if not enabled or not force_join_mw.normalize_channel(channel):
+        await _show_main_menu(callback, session, db_user)
+        return
+
+    # The cached answer is stale now - the user just pressed the button.
+    force_join_mw.forget(callback.from_user.id)
+    joined = await force_join_mw.check_membership(bot, callback.from_user.id, channel)
+
+    if joined is False:
+        await callback.answer("❌ هنوز عضو نشده‌اید؛ ابتدا در کانال عضو شوید.", show_alert=True)
+        return
+
+    await callback.answer("✅ عضویت تأیید شد", show_alert=True)
+    await _show_main_menu(callback, session, db_user)
+
+
+async def _show_main_menu(callback: CallbackQuery, session: AsyncSession, db_user: User) -> None:
+    text = await welcome_text(session, db_user)
+    markup = main_menu(is_admin=bool(db_user.is_admin) or callback.from_user.id in _admin_ids())
+    try:
+        await callback.message.edit_text(text, reply_markup=markup)
+    except Exception:  # noqa: BLE001 - "message is not modified" / too old to edit
+        await callback.message.answer(text, reply_markup=markup)
+
+
 def _admin_ids() -> set[int]:
     from config import settings
 
@@ -93,13 +126,13 @@ async def cb_guide(callback: CallbackQuery, db_user: User):
     text = (
         "📖 <b>راهنمای اتصال</b>\n\n"
         "۱. از منوی «📦 سرویس‌های من» سرویس مورد نظر را انتخاب کنید.\n"
-        "۲. روی «📥 دریافت مجدد کانفیگ» بزنید تا لینک اشتراک نمایش داده شود.\n"
+        "۲. روی «📥 دریافت ساب» بزنید تا لینک اشتراک کامل نمایش داده شود.\n"
         "۳. لینک را در یکی از کلاینت‌های زیر وارد کنید:\n"
         "   • v2rayNG (اندروید)\n"
         "   • Streisand (آیفون)\n"
         "   • NekoBox\n"
         "   • Clash / sing-box\n"
-        "۴. برای ورود سریع‌تر می‌توانید از QR استفاده کنید.\n\n"
+        "۴. برای ورود سریع‌تر می‌توانید از «📄 دریافت کانفیگ‌های خام» یا «🔳 دریافت QR» استفاده کنید.\n\n"
         "اگر اتصال برقرار نشد، از «🎧 پشتیبانی» پیام بدهید."
     )
     await callback.message.edit_text(text, reply_markup=back_button())

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timezone
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,15 +42,97 @@ async def get_service(session: AsyncSession, user_id: int, service_id: int) -> S
     return result.scalar_one_or_none()
 
 
-def subscription_url(service: Service) -> str | None:
-    """Decrypt the stored subscription link (never logged)."""
+def subscription_url(service: Service, base_url: str | None = None) -> str | None:
+    """Decrypt the stored subscription link (never logged).
+
+    The panel returns a **relative** path such as ``/sub/<token>/``. When a
+    ``base_url`` is supplied the panel's domain is prepended, because a bare
+    ``/sub/...`` is useless when it is pasted into a VPN client.
+    """
     if not service.subscription_url_enc:
         return None
     try:
-        return decrypt(service.subscription_url_enc)
+        url = (decrypt(service.subscription_url_enc) or "").strip()
     except ValueError:
         log.error("unable to decrypt subscription url for service %s", service.id)
         return None
+    if not url:
+        return None
+    if base_url and not url.startswith(("http://", "https://")):
+        url = f"{base_url.rstrip('/')}/{url.lstrip('/')}"
+    return url
+
+
+def subscription_token(url: str | None) -> str | None:
+    """Extract the ``<token>`` of ``/sub/<token>/`` from a subscription URL."""
+    if not url:
+        return None
+    match = re.search(r"/sub/([^/?#]+)", url)
+    return match.group(1) if match else None
+
+
+def panel_origin(panels: PanelManager | None, service: Service) -> tuple[str | None, bool]:
+    """Return ``(base_url, verify_ssl)`` for the panel behind this service."""
+    if panels is None:
+        return None, True
+    try:
+        client = panels.client(service.panel)
+        config = client.config
+    except Exception:  # noqa: BLE001 - unknown service type / not configured
+        return None, True
+    return (config.base_url or None), bool(getattr(config, "verify_ssl", True))
+
+
+async def fetch_raw_configs(
+    base_url: str | None,
+    token: str | None,
+    *,
+    verify: bool = True,
+    timeout: float = 20.0,
+) -> str | None:
+    """Download the raw config lines (``vless://...``) for a subscription.
+
+    ``GET /sub/<token>/raw`` is unauthenticated on PasarGuard panels, which is
+    exactly how the panel's own subscription endpoint works. Returns ``None``
+    on any failure so the caller can fall back to the subscription URL.
+    """
+    if not base_url or not token:
+        return None
+    url = f"{base_url.rstrip('/')}/sub/{token}/raw"
+    try:
+        async with httpx.AsyncClient(verify=verify, timeout=timeout, follow_redirects=True) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+    except Exception as exc:  # noqa: BLE001 - display path must never raise
+        log.warning("raw config download failed (%s)", type(exc).__name__)
+        return None
+
+    content_type = (response.headers.get("content-type") or "").lower()
+    text = response.text or ""
+    if "json" in content_type or text.lstrip().startswith(("{", "[")):
+        text = _unwrap_json_configs(text)
+    text = text.strip()
+    return text or None
+
+
+def _unwrap_json_configs(raw: str) -> str:
+    """Some panels answer ``/raw`` with JSON instead of plain text."""
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+    if isinstance(payload, str):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("content", "raw", "configs", "config", "data", "result"):
+            value = payload.get(key)
+            if isinstance(value, str):
+                return value
+            if isinstance(value, list):
+                return "\n".join(str(item) for item in value)
+    if isinstance(payload, list):
+        return "\n".join(str(item) for item in payload)
+    return raw
 
 
 async def sync_usage(

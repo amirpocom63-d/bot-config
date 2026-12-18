@@ -158,6 +158,26 @@ def confirm_keyboard(action: str) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def settings_keyboard(entries: list[tuple[str, str, str, str]]) -> InlineKeyboardMarkup:
+    """Editable settings list.
+
+    ``entries`` is a list of ``(key, label, current_value, kind)`` where kind is
+    ``text`` (free-form value) or ``toggle`` (on/off).
+    """
+    builder = InlineKeyboardBuilder()
+    for key, label, value, kind in entries:
+        if kind == "toggle":
+            on = (value or "").strip().lower() in {"1", "true", "yes", "on"}
+            state = "روشن ✅" if on else "خاموش ❌"
+        else:
+            value = (value or "").strip() or "(پیش‌فرض)"
+            state = value if len(value) <= 26 else value[:23] + "…"
+        builder.button(text=f"{label}: {state}", callback_data=f"adm:set:{key}", style="primary")
+    builder.button(text="↩️ بازگشت", callback_data="adm:menu", style="primary")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 __all__ = [
     "admin_menu_keyboard",
     "confirm_keyboard",
@@ -166,6 +186,7 @@ __all__ = [
     "orders_keyboard",
     "panels_keyboard",
     "pricing_keyboard",
+    "settings_keyboard",
     "ticket_detail_keyboard",
     "tickets_keyboard",
     "topup_detail_keyboard",

@@ -7,6 +7,7 @@ class AdminStates(StatesGroup):
     discount_create = State()
     user_search = State()
     reply = State()
+    setting_value = State()
 
 
 __all__ = ["AdminStates"]

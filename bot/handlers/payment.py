@@ -16,6 +16,7 @@ from bot.keyboards.account import service_detail_keyboard
 from bot.states.payment import PaymentStates
 from bot.states.purchase import PurchaseStates
 from config import SERVICE_LABELS, settings
+from database import settings_repo
 from database.models import Order, OrderStatus, Payment, PaymentStatus, User
 from database.repositories import order_repository
 from payments.payment_manager import PaymentError
@@ -103,13 +104,17 @@ async def cb_pay_manual(callback: CallbackQuery, state: FSMContext, session: Asy
         f"شناسه پرداخت: <code>{payment.id}</code>"
     )
 
+    card = await settings_repo.card_lines(session)
+    card_block = "\n".join(card)
+
     await callback.message.edit_text(
         "🧾 <b>پرداخت دستی</b>\n\n"
         f"مبلغ قابل پرداخت: <b>{format_toman(order.total_toman)} تومان</b>\n"
         f"شناسه سفارش: <code>{order.order_uuid}</code>\n\n"
-        "۱. مبلغ را به شماره کارتی که ادمین اعلام کرده واریز کنید.\n"
-        "۲. رسید (عکس یا فایل) را ارسال کنید.\n"
-        "۳. پس از تأیید ادمین، سرویس به‌صورت خودکار ساخته می‌شود.\n\n"
+        "دقیقاً همین مبلغ را به کارت زیر واریز کنید:\n"
+        f"{card_block}\n\n"
+        "۱. رسید (عکس یا فایل) را ارسال کنید.\n"
+        "۲. پس از تأیید ادمین، سرویس به‌صورت خودکار ساخته می‌شود.\n\n"
         "⚠️ تا زمان تأیید ادمین، سفارش پرداخت‌شده محسوب نمی‌شود.",
         reply_markup=shop_kb.receipt_keyboard(order.order_uuid),
     )

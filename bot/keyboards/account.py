@@ -22,14 +22,20 @@ def service_list_keyboard(service_ids: list[int]) -> InlineKeyboardMarkup:
 
 def service_detail_keyboard(service_id: int) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
+    # The three delivery buttons: full subscription link, raw config file, QR.
     builder.button(
-        text="📥 دریافت مجدد کانفیگ",
+        text="📥 دریافت ساب",
         callback_data=f"svc:cfg:{service_id}",
         style="success",
     )
-    builder.button(text="🔳 نمایش QR", callback_data=f"svc:qr:{service_id}", style="primary")
+    builder.button(
+        text="📄 دریافت کانفیگ‌های خام",
+        callback_data=f"svc:raw:{service_id}",
+        style="primary",
+    )
+    builder.button(text="🔳 دریافت QR", callback_data=f"svc:qr:{service_id}", style="primary")
     builder.button(text="📊 مشاهده مصرف", callback_data=f"svc:usage:{service_id}", style="primary")
-    builder.button(text="🔄 تمدید", callback_data=f"svc:renew:{service_id}", style="success")
+    builder.button(text="🔄 تمدید", callback_data=f"ren:{service_id}", style="success")
     builder.button(text="🎧 پشتیبانی", callback_data="m:support", style="primary")
     builder.button(text="↩️ بازگشت", callback_data="m:services", style="primary")
     builder.adjust(1)

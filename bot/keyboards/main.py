@@ -53,6 +53,25 @@ def back_button(target: str = CB_BACK) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def force_join_keyboard(channel: str) -> InlineKeyboardMarkup:
+    """جوین اجباری: join the channel, then confirm."""
+    value = (channel or "").strip()
+    if value.startswith(("http://", "https://")):
+        url: str | None = value
+    elif value.lstrip("-").isdigit():
+        # A private channel id has no t.me link - only the check button makes sense.
+        url = None
+    else:
+        url = f"https://t.me/{value.lstrip('@')}"
+
+    builder = InlineKeyboardBuilder()
+    if url:
+        builder.button(text="📢 عضویت در کانال", url=url, style="success")
+    builder.button(text="✅ بررسی عضویت", callback_data="join:check", style="primary")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
 def confirm_cancel(
     *, confirm: str, confirm_label: str = "✅ تأیید", cancel: str = "m:cancel"
 ) -> InlineKeyboardMarkup:
@@ -72,4 +91,12 @@ def support_menu() -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
-__all__ = ["CB_BACK", "CB_MENU", "back_button", "confirm_cancel", "main_menu", "support_menu"]
+__all__ = [
+    "CB_BACK",
+    "CB_MENU",
+    "back_button",
+    "confirm_cancel",
+    "force_join_keyboard",
+    "main_menu",
+    "support_menu",
+]

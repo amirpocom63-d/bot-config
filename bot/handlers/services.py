@@ -23,6 +23,16 @@ from utils.validators import format_toman
 router = Router(name="services")
 
 
+def _panel_origin(service: Service) -> tuple[str | None, bool]:
+    """Panel domain used to turn the panel's ``/sub/...`` into a full link."""
+    try:
+        app = get_state()
+        panels = getattr(app, "panels", None)
+    except Exception:  # noqa: BLE001 - app state is optional (tests, early boot)
+        return None, True
+    return subscription_service.panel_origin(panels, service)
+
+
 # --------------------------------------------------------------------------- #
 # lists
 # --------------------------------------------------------------------------- #
@@ -113,7 +123,8 @@ async def cb_service_config(callback: CallbackQuery, db_user: User, session: Asy
         await callback.answer("سرویس پیدا نشد.", show_alert=True)
         return
 
-    url = subscription_service.subscription_url(service)
+    base, _verify = _panel_origin(service)
+    url = subscription_service.subscription_url(service, base)
     if not url:
         await callback.message.answer(
             "⚠️ لینک اشتراک در دسترس نیست. لطفاً از پشتیبانی کمک بگیرید.",
@@ -122,8 +133,39 @@ async def cb_service_config(callback: CallbackQuery, db_user: User, session: Asy
         return
 
     await callback.message.answer(
-        f"📥 <b>کانفیگ سرویس #{service.id}</b>\n\n<code>{esc(url)}</code>\n\n"
+        f"📥 <b>لینک اشتراک سرویس #{service.id}</b>\n\n<code>{esc(url)}</code>\n\n"
         "این لینک را در کلاینت خود وارد کنید.",
+        reply_markup=service_detail_keyboard(service.id),
+    )
+
+
+@router.callback_query(F.data.startswith("svc:raw:"))
+async def cb_service_raw_configs(callback: CallbackQuery, db_user: User, session: AsyncSession):
+    """دریافت کانفیگ‌های خام (vless://...) به‌صورت فایل متنی."""
+    service_id = int(callback.data.split(":")[2])
+    await answer(callback, "در حال دریافت کانفیگ‌ها ...")
+    service = await subscription_service.get_service(session, db_user.id, service_id)
+    if service is None:
+        await callback.answer("سرویس پیدا نشد.", show_alert=True)
+        return
+
+    base, verify = _panel_origin(service)
+    url = subscription_service.subscription_url(service, base)
+    token = subscription_service.subscription_token(url)
+    text = await subscription_service.fetch_raw_configs(base, token, verify=verify)
+
+    if not text:
+        await callback.message.answer(
+            "⚠️ دریافت کانفیگ‌های خام ممکن نشد. از «📥 دریافت ساب» استفاده کنید.",
+            reply_markup=service_detail_keyboard(service.id),
+        )
+        return
+
+    from aiogram.types import BufferedInputFile
+
+    await callback.message.answer_document(
+        BufferedInputFile(text.encode("utf-8"), filename=f"configs_{service.id}.txt"),
+        caption=f"📄 <b>کانفیگ‌های خام سرویس #{service.id}</b>",
         reply_markup=service_detail_keyboard(service.id),
     )
 
@@ -136,7 +178,8 @@ async def cb_service_qr(callback: CallbackQuery, db_user: User, session: AsyncSe
     if service is None:
         await callback.answer("سرویس پیدا نشد.", show_alert=True)
         return
-    url = subscription_service.subscription_url(service)
+    base, _verify = _panel_origin(service)
+    url = subscription_service.subscription_url(service, base)
     if not url:
         await callback.message.answer("⚠️ لینک اشتراک در دسترس نیست.")
         return
@@ -167,8 +210,11 @@ async def cb_service_usage(callback: CallbackQuery, db_user: User, session: Asyn
 # --------------------------------------------------------------------------- #
 # renewal
 # --------------------------------------------------------------------------- #
-@router.callback_query(RenewStates.choosing_service, F.data.regexp(r"^ren:\d+$"))
+@router.callback_query(F.data.regexp(r"^ren:\d+$"))
 async def cb_renew_pick(callback: CallbackQuery, state: FSMContext, db_user: User, session: AsyncSession):
+    # No state filter on purpose: «🔄 تمدید» on the service detail screen is
+    # pressed without any FSM state, and this handler sets the next state
+    # itself. Requiring ``choosing_service`` here made the button a no-op.
     parts = callback.data.split(":")
     if len(parts) != 2:
         await answer(callback, "نامعتبر است.", alert=True)

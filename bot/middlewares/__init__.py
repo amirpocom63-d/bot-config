@@ -1,3 +1,3 @@
-from . import auth, throttling
+from . import auth, force_join, throttling
 
-__all__ = ["auth", "throttling"]
+__all__ = ["auth", "force_join", "throttling"]

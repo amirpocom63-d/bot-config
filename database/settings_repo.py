@@ -115,8 +115,71 @@ async def get_support_chat_id(session: AsyncSession) -> int | None:
     return value or settings.support_chat_id
 
 
+# --------------------------------------------------------------------------- #
+# Card-to-card payment details
+# --------------------------------------------------------------------------- #
+DEFAULT_CARD_NUMBER = "5022291632187561"
+DEFAULT_CARD_HOLDER = "جواهری"
+
+
+async def get_card_number(session: AsyncSession) -> str:
+    value = await get_raw(session, "card_number")
+    return (value or "").strip() or DEFAULT_CARD_NUMBER
+
+
+async def get_card_holder(session: AsyncSession) -> str:
+    value = await get_raw(session, "card_holder")
+    return (value or "").strip() or DEFAULT_CARD_HOLDER
+
+
+async def card_lines(session: AsyncSession) -> list[str]:
+    """The two lines shown by every card-to-card instruction screen."""
+    number = await get_card_number(session)
+    holder = await get_card_holder(session)
+    return [f"💳 <code>{number}</code>", f"👤 {holder}"]
+
+
+# --------------------------------------------------------------------------- #
+# Forced join (جوین اجباری) to a channel
+# --------------------------------------------------------------------------- #
+DEFAULT_FORCE_JOIN_CHANNEL = "mrvpn294"
+
+
+async def get_force_join_channel(session: AsyncSession) -> str:
+    value = await get_raw(session, "force_join_channel")
+    return (value or "").strip() or DEFAULT_FORCE_JOIN_CHANNEL
+
+
+async def get_force_join_enabled(session: AsyncSession) -> bool:
+    return await get_bool(session, "force_join_enabled", True)
+
+
+async def set_force_join_enabled(session: AsyncSession, enabled: bool) -> None:
+    await set_raw(session, "force_join_enabled", "1" if enabled else "0")
+
+
+# Settings an admin can edit from the panel, in display order.
+# key -> (label, kind) where kind is "text" or "toggle"
+EDITABLE_SETTINGS: dict[str, tuple[str, str]] = {
+    "card_number": ("💳 شماره کارت", "text"),
+    "card_holder": ("👤 نام صاحب کارت", "text"),
+    "force_join_channel": ("📢 کانال جوین اجباری", "text"),
+    "force_join_enabled": ("📢 جوین اجباری (روشن/خاموش)", "toggle"),
+    "welcome_text": ("📝 متن خوش‌آمدگویی", "text"),
+}
+
+
 __all__ = [
+    "DEFAULT_CARD_HOLDER",
+    "DEFAULT_CARD_NUMBER",
+    "DEFAULT_FORCE_JOIN_CHANNEL",
+    "EDITABLE_SETTINGS",
+    "card_lines",
     "get_bool",
+    "get_card_holder",
+    "get_card_number",
+    "get_force_join_channel",
+    "get_force_join_enabled",
     "get_int",
     "get_json",
     "get_limits",
@@ -125,6 +188,7 @@ __all__ = [
     "get_raw",
     "get_support_chat_id",
     "get_welcome_text",
+    "set_force_join_enabled",
     "set_json",
     "set_price_per_day",
     "set_price_per_gb",
