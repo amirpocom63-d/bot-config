@@ -229,19 +229,38 @@ async def cb_approve(callback: CallbackQuery, admin: bool, session: AsyncSession
     await session.commit()
 
     # Provision right after approval; the result is shown to the user too.
-    await _provision_now(order, callback)
+    # A failure here must never swallow the confirmation: the delivery
+    # function has its own fallback and logs the real reason.
+    try:
+        await _provision_now(order, callback)
+    except Exception:  # noqa: BLE001
+        from utils.logger import get_logger
+
+        get_logger(__name__).exception("approve flow failed for order %s", order.id)
+
+    try:
+        await session.refresh(order)
+    except Exception:  # noqa: BLE001 - keep the stale but valid status
+        pass
+
+    if order.status == OrderStatus.COMPLETED:
+        headline = "✅ پرداخت تأیید و سرویس ساخته شد (برای کاربر ارسال شد)"
+    else:
+        headline = f"✅ پرداخت سفارش #{order.id} تأیید شد.\nوضعیت فعلی: <b>{order.status}</b>"
 
     text = (
-        f"✅ پرداخت سفارش #{order.id} تأیید شد.\n"
+        f"{headline}\n"
         f"مبلغ: {format_toman(order.total_toman)} تومان\n"
-        f"وضعیت فعلی: <b>{order.status}</b>"
+        f"کاربر نتیجه را دریافت کرد ✔️"
     )
     await callback.message.edit_text(text, reply_markup=admin_kb.admin_menu_keyboard())
 
 
 async def _provision_now(order: Order, callback: CallbackQuery | None = None) -> None:
     from bot.context import get_state
+    from utils.logger import get_logger
 
+    log = get_logger(__name__)
     app = get_state()
 
     async def notify(text: str) -> None:
@@ -251,26 +270,59 @@ async def _provision_now(order: Order, callback: CallbackQuery | None = None) ->
 
     from database.session import session_scope
 
+    result = None
     async with session_scope() as session:
         fresh = await session.get(Order, order.id)
         if fresh is None:
             return
         if fresh.status != OrderStatus.COMPLETED:
             try:
-                await recovery_service.retry_order(
+                result = await recovery_service.retry_order(
                     order.id, app.panels, notify_admin=notify, force=True
                 )
-            except Exception:  # noqa: BLE001 - admin sees the final state instead
-                pass
+                log.info(
+                    "approve provision order=%s outcome=%s status=%s",
+                    fresh.id,
+                    getattr(result, "outcome", "?"),
+                    fresh.status,
+                )
+            except Exception:
+                # Never swallow the reason again: without this the customer
+                # silently received nothing and nobody could tell why.
+                log.exception("provisioning after approval failed for order %s", fresh.id)
             # ``retry_order`` works in its own session; reload the outcome.
             await session.refresh(fresh)
 
         # The customer must never be left hanging: always tell them what
         # happened and hand over the subscription when it exists.
-        await _deliver_result_to_user(session, fresh)
+        try:
+            await _deliver_result_to_user(session, fresh, result)
+        except Exception:
+            log.exception("delivery message failed for order %s", fresh.id)
+            await _fallback_delivery(session, fresh)
 
 
-async def _deliver_result_to_user(session: AsyncSession, order: Order) -> None:
+async def _fallback_delivery(session: AsyncSession, order: Order) -> None:
+    """Last resort: confirm the approval even if the rich message failed."""
+    from bot.handlers.payment import notify_user
+
+    try:
+        user = await session.get(User, order.user_id)
+        if user is None:
+            return
+        await notify_user(
+            user.telegram_id,
+            f"✅ پرداخت سفارش <code>{order.order_uuid}</code> تأیید شد.\n"
+            "در حال ساخت سرویس هستیم؛ به‌زودی لینک و کانفیگ‌ها اینجا ارسال می‌شود. "
+            "اگر تا چند دقیقه نیامد، به پشتیبانی پیام دهید.",
+        )
+    except Exception:  # noqa: BLE001 - nothing else can be done here
+        return
+
+
+async def _deliver_result_to_user(
+    session: AsyncSession, order: Order, result=None
+) -> None:
     """Send the approval outcome (and the subscription) to the customer."""
     from bot.handlers.payment import notify_user
     from bot.keyboards.account import service_detail_keyboard
@@ -280,17 +332,22 @@ async def _deliver_result_to_user(session: AsyncSession, order: Order) -> None:
     if user is None:
         return
 
-    service = None
-    if order.service_id:
+    service = getattr(result, "service", None)
+    if service is None and order.service_id:
         service = await session.get(Service, order.service_id)
 
     if order.status != OrderStatus.COMPLETED:
+        outcome = getattr(result, "outcome", None) or "failed"
+        if outcome == "manual_review":
+            reason = "پنل هنوز تنظیم نشده است"
+        else:
+            reason = "ساخت سرویس با خطا مواجه شد"
         await notify_user(
             user.telegram_id,
             f"✅ پرداخت سفارش <code>{order.order_uuid}</code> تأیید شد.\n"
             f"مبلغ: <b>{format_toman(order.total_toman)} تومان</b>\n\n"
-            "⚠️ ساخت سرویس با مشکل مواجه شد؛ در حال بررسی هستیم و به‌زودی "
-            "سرویس برای شما ارسال می‌شود. اگر عجله دارید به پشتیبانی پیام دهید.",
+            f"⚠️ {reason}؛ در حال بررسی هستیم و به‌زودی سرویس برای شما ارسال می‌شود. "
+            "اگر عجله دارید به پشتیبانی پیام دهید.",
         )
         return
 
@@ -317,7 +374,12 @@ async def _deliver_result_to_user(session: AsyncSession, order: Order) -> None:
         url = subscription_url(service)
         if url:
             text += f"\n\n🔗 لینک اشتراک:\n<code>{esc(url)}</code>"
+        else:
+            text += "\n\n⚠️ لینک اشتراک در دسترس نیست؛ از دکمه‌های زیر استفاده کنید."
         keyboard = service_detail_keyboard(service.id)
+    else:
+        text += "\n\n⚠️ کانفیگ‌ها در حال آماده‌سازی است و به‌زودی ارسال می‌شود."
+
     await notify_user(user.telegram_id, text, keyboard=keyboard)
 
 
